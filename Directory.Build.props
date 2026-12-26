@@ -11,6 +11,8 @@
     <Authors>Jacob Dahlke</Authors>
     <Company>Ternary Technology, LLC</Company>
     <Copyright>Copyright 2026-present Ternary Technology, LLC</Copyright>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseExpression>MPL-2.0</PackageLicenseExpression>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <PackageProjectUrl>https://github.com/TernaryTech-io/Gears.Core</PackageProjectUrl>

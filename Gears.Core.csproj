@@ -59,6 +59,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="README.md;LICENSE" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="Gears.Core.Tests" />
     <InternalsVisibleTo Include="Gears.Server.Tests" />
     <InternalsVisibleTo Include="Gears.Pipelines.Tests" />
