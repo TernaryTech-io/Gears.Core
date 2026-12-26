@@ -1,0 +1,68 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Gears</RootNamespace>
+    <Description>The Gears domain: the Gears database records and data sources for every supported provider, licensing, setup, users, projects and members; and the automation engine (pipelines, their standard nodes, expressions, Converters), which a project's background Worker references as a package. No ASP.NET or CLI dependencies.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The Gears.Data version generated projects get (ProjectWorkspace), from Directory.Packages.props. -->
+    <AssemblyMetadata Include="GearsDataVersion" Value="$(GearsDataVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CliWrap" />
+    <PackageReference Include="Anthropic" />
+    <PackageReference Include="OpenAI" />
+    <PackageReference Include="Microsoft.Extensions.AI" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
+    <PackageReference Include="Microsoft.Extensions.Http" />
+    <PackageReference Include="Microsoft.Extensions.Identity.Core" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+    <PackageReference Include="Microsoft.OpenApi" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
+    <!-- Microsoft.Data.SqlClient (MsSql) brings these at 7.x; mixed IdentityModel versions fail at runtime. -->
+    <PackageReference Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" />
+    <PackageReference Include="System.IdentityModel.Tokens.Jwt" />
+    <PackageReference Include="YamlDotNet" />
+    <PackageReference Include="Jint" />
+    <PackageReference Include="MailKit" />
+    <!-- Read properties (Files/FileProperties.cs): EXIF, and PDF document information. -->
+    <PackageReference Include="MetadataExtractor" />
+    <PackageReference Include="PdfPig" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <!--
+      DuckDB's and Snowflake's design-time services (DatabaseSchemaReader) need it at run time. It's a
+      development dependency, private by default: here it flows to the server and the Worker.
+    -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="none" IncludeAssets="compile;runtime" />
+    <!-- At Gears.Code.Core's Roslyn version (see Directory.Packages.props). -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Workspaces.MSBuild" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The framework: a submodule (src/Framework), built with Gears. -->
+    <ProjectReference Include="..\Framework\src\Data\Core\Gears.Data.Core.csproj" />
+    <ProjectReference Include="..\Framework\src\Code\Core\Gears.Code.Core.csproj" />
+    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.Sqlite\Gears.Data.Sqlite.csproj" />
+    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.MsSql\Gears.Data.MsSql.csproj" />
+    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.PgSql\Gears.Data.PgSql.csproj" />
+    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.MySql\Gears.Data.MySql.csproj" />
+    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.MongoDb\Gears.Data.MongoDb.csproj" />
+    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.LiteDb\Gears.Data.LiteDb.csproj" />
+    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.DuckDb\Gears.Data.DuckDb.csproj" />
+    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.Snowflake\Gears.Data.Snowflake.csproj" />
+    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.Cosmos\Gears.Data.Cosmos.csproj" />
+    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.Csv\Gears.Data.Csv.csproj" />
+    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.Spreadsheet\Gears.Data.Spreadsheet.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Gears.Core.Tests" />
+    <InternalsVisibleTo Include="Gears.Server.Tests" />
+    <InternalsVisibleTo Include="Gears.Pipelines.Tests" />
+  </ItemGroup>
+
+</Project>
