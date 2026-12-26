@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text;
-using Gears.Code.Core;
+using Gears.Code;
 using Gears.Converters;
 
 namespace Gears.Modeling;

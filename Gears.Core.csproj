@@ -37,26 +37,25 @@
       development dependency, private by default: here it flows to the server and the Worker.
     -->
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="none" IncludeAssets="compile;runtime" />
-    <!-- At Gears.Code.Core's Roslyn version (see Directory.Packages.props). -->
+    <!-- At Gears.Framework's Roslyn version (see Directory.Packages.props). -->
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" />
     <PackageReference Include="Microsoft.CodeAnalysis.Workspaces.MSBuild" />
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The framework: a submodule (src/Framework), built with Gears. -->
-    <ProjectReference Include="..\Framework\src\Data\Core\Gears.Data.Core.csproj" />
-    <ProjectReference Include="..\Framework\src\Code\Core\Gears.Code.Core.csproj" />
-    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.Sqlite\Gears.Data.Sqlite.csproj" />
-    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.MsSql\Gears.Data.MsSql.csproj" />
-    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.PgSql\Gears.Data.PgSql.csproj" />
-    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.MySql\Gears.Data.MySql.csproj" />
-    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.MongoDb\Gears.Data.MongoDb.csproj" />
-    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.LiteDb\Gears.Data.LiteDb.csproj" />
-    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.DuckDb\Gears.Data.DuckDb.csproj" />
-    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.Snowflake\Gears.Data.Snowflake.csproj" />
-    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.Cosmos\Gears.Data.Cosmos.csproj" />
-    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.Csv\Gears.Data.Csv.csproj" />
-    <ProjectReference Include="..\Framework\src\Data\Providers\Gears.Data.Spreadsheet\Gears.Data.Spreadsheet.csproj" />
+    <!-- The framework and its providers, at GearsFrameworkVersion (Directory.Packages.props). -->
+    <PackageReference Include="Gears.Framework" />
+    <PackageReference Include="Gears.Data.Sqlite" />
+    <PackageReference Include="Gears.Data.MsSql" />
+    <PackageReference Include="Gears.Data.PgSql" />
+    <PackageReference Include="Gears.Data.MySql" />
+    <PackageReference Include="Gears.Data.MongoDb" />
+    <PackageReference Include="Gears.Data.LiteDb" />
+    <PackageReference Include="Gears.Data.DuckDb" />
+    <PackageReference Include="Gears.Data.Snowflake" />
+    <PackageReference Include="Gears.Data.Cosmos" />
+    <PackageReference Include="Gears.Data.Csv" />
+    <PackageReference Include="Gears.Data.Spreadsheet" />
   </ItemGroup>
 
   <ItemGroup>

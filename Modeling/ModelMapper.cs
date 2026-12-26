@@ -1,7 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using System.Text;
-using Gears.Code.Core;
+using Gears.Code;
 using Gears.Data;
 using Gears.Data.Code;
 using Gears.Data.Types;
