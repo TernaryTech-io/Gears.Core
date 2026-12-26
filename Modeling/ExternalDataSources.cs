@@ -1,6 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Gears.Code.Core;
+using Gears.Code;
 using Gears.Data;
 
 namespace Gears.Modeling;
