@@ -6,8 +6,9 @@
 #
 # Versions
 #   gitea  The next version after the highest release in the feed (or VersionPrefix, if that is higher):
-#          main raises the minor (0.1.0 -> 0.2.0) and tags the commit v0.2.0; any other branch raises
-#          the patch and is a prerelease, numbered per branch (0.1.0 -> 0.1.1-feature-x.1, then .2).
+#          main raises the patch (0.1.0 -> 0.1.1) and tags the commit v0.1.1; any other branch is a
+#          prerelease of that version, numbered per branch (0.1.1-feature-x.1, then .2).
+#          For a new minor or major, raise VersionPrefix: 0.5.0 makes the next release 0.5.1.
 #   nuget  The version in the commit's tag, so nuget.org gets the same number as Gitea.
 #
 # Gears.Framework and the providers are restored at GearsFrameworkVersion (Directory.Packages.props), from the
@@ -68,8 +69,9 @@ next_version() {
   published=$(versions "$id")
   prefix=$(dotnet msbuild "$project" -getProperty:VersionPrefix | tr -d '[:space:]')
   IFS=. read -r major minor patch < <(printf '%s\n' $published "$prefix" | releases | sort -V | tail -n 1)
-  if $release; then echo "$major.$((minor + 1)).0"; return; fi
-  next="$major.$minor.$((patch + 1))-$label"
+  next="$major.$minor.$((patch + 1))"
+  if $release; then echo "$next"; return; fi
+  next+="-$label"
   last=$(sed -nE "s/^$next\.([0-9]+)$/\1/p" <<<"$published" | sort -n | tail -n 1)
   echo "$next.$((${last:-0} + 1))"
 }
@@ -104,8 +106,8 @@ pack() {
 
 if [ "$target" = nuget ]; then
   git -C "$repo" merge-base --is-ancestor HEAD origin/main || die "This commit isn't on main."
-  version=$(git -C "$repo" tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.0$' | sort -V | tail -n 1 || true)
-  [ -n "$version" ] || die "This commit has no release tag (v0.2.0). Gitea's main build adds it."
+  version=$(git -C "$repo" tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+  [ -n "$version" ] || die "This commit has no release tag (v0.1.1). Gitea's main build adds it."
   version=${version#v}
   pack "$version"
   # Pushes the .snupkg beside it too. A version that's already there is skipped, so this can be run again.
