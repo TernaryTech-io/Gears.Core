@@ -52,15 +52,14 @@ public sealed class WorkspaceOptions
     /// <summary>
     /// The NuGet feed generated projects take <c>Gears.*</c> packages from: a folder (the Docker
     /// image's <c>/app/packages</c>, or <c>build/pack-local.ps1</c>'s) or a URL. It must have
-    /// Gears.Core and the Gears.Data packages at <see cref="GearsDataVersion"/>.
+    /// the packages at the versions projects get (<see cref="GearsPackages"/>).
     /// Generated projects get it in their <c>nuget.config</c>.
     /// </summary>
     public string PackageFeed { get; set; } = "https://api.nuget.org/v3/index.json";
 
     /// <summary>
-    /// The Gears.Data version generated projects use. Empty (the default): the one this Gears was
-    /// built with, <c>GearsDataVersion</c> in its <c>Directory.Packages.props</c>. The feed must
-    /// have Gears.Core at the same version.
+    /// One version for every Gears package in generated projects, for a feed packed from source at
+    /// one version. Empty (the default): each package has its own (<see cref="GearsPackages"/>).
     /// </summary>
     public string? GearsDataVersion { get; set; }
 

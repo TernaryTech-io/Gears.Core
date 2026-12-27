@@ -65,13 +65,15 @@ public sealed partial class ProjectWorkspace(IOptions<WorkspaceOptions> options)
         TemplateEngine.Instantiate(Path.Combine(Options.TemplatesPath, "gears-solution"), root, project.RootNamespace, new Dictionary<string, string>
         {
             ["provider"] = project.Provider.ToString(),
-            ["gearsDataVersion"] = GearsDataVersion(),
+            ["gearsDataVersion"] = Packages[GearsPackages.Core],
             ["packageFeed"] = Feed()
         // The Worker is written by WorkerProject.Ensure (with its targets and data source).
         }, path => !path.StartsWith(WorkerProject.TemplateFolder, StringComparison.Ordinal));
+        var props = Path.Combine(root, "Directory.Packages.props");
+        File.WriteAllText(props, Packages.Pin(File.ReadAllText(props)).Props);
         Vault.VaultAppFiles.WriteData(Path.Combine(root, "src", $"{project.RootNamespace}.Api"), project.RootNamespace, project.Provider);
         ApiProject.WriteTargets(Options.TemplatesPath, root, project.RootNamespace, project.Provider);
-        WorkerProject.Ensure(Options.TemplatesPath, root, project.RootNamespace, project.Provider, GearsDataVersion(), []);
+        WorkerProject.Ensure(Options.TemplatesPath, root, project.RootNamespace, project.Provider, Packages, []);
         var spec = CodeAssembly.Create(AssemblyName(project)).WithVersion(1, 0, 0).AsRecordLibrary();
         WriteSpec(project, spec);
 
@@ -135,7 +137,7 @@ public sealed partial class ProjectWorkspace(IOptions<WorkspaceOptions> options)
             log?.Invoke($"  {NodePackageFile.Folder}/{file} is named with its version now, so the Worker and app restore it.");
         var worker = renamed.Count > 0;
         if (repository)
-            worker |= WorkerProject.Ensure(Options.TemplatesPath, folder, project.RootNamespace, project.Provider, GearsDataVersion(), ReadDataSourcesIn(folder), log);
+            worker |= WorkerProject.Ensure(Options.TemplatesPath, folder, project.RootNamespace, project.Provider, Packages, ReadDataSourcesIn(folder), log);
         else if (WorkerProject.IsCurrent(folder, project.RootNamespace))
         {
             worker |= WorkerProject.Refresh(Options.TemplatesPath, folder, project.RootNamespace, project.Provider);
@@ -156,23 +158,23 @@ public sealed partial class ProjectWorkspace(IOptions<WorkspaceOptions> options)
     };
 
     /// <summary>
-    /// Moves the project's Gears.Data packages (in <c>Directory.Packages.props</c>) to the version
-    /// new projects get, so older projects get its features, such as the query route the app
+    /// Moves the project's Gears packages (in <c>Directory.Packages.props</c>) to the versions
+    /// new projects get (<see cref="GearsPackages"/>), so older projects get its features, such as the query route the app
     /// runtime uses. Also points <c>nuget.config</c>'s <c>gears</c> source at the current
     /// <see cref="WorkspaceOptions.PackageFeed"/>: it's written when the project is made, so a feed
     /// that moved since (a renamed folder, a real feed, another machine) wouldn't have the version.
-    /// Returns what changed, for the log ("Updated Gears.Data to …"), or <see langword="null"/>
+    /// Returns what changed, for the log ("Updated the Gears packages: …"), or <see langword="null"/>
     /// when both were current.
     /// </summary>
     public string? UpdatePackages(GearsProject project, string? folder = null)
     {
         folder ??= Root(project);
         List<string> changed = [];
-        // A Worker in the code from before one of Gears' packages was renamed (the engine into
-        // Gears.Core, the S3 integration into Gears.Connectors.S3): its project
+        // Code from before one of Gears' packages was renamed (Gears.Data.Core into Gears.Framework,
+        // the engine into Gears.Core, the S3 integration into Gears.Connectors.S3): its projects
         // and the package versions both name the new one, or the build fails (NU1010).
         if (WorkerProject.MoveOffOldPackages(folder, project.RootNamespace))
-            changed.Add("Moved the Worker onto the renamed Gears packages.");
+            changed.Add("Moved the project onto the renamed Gears packages.");
         var config = Path.Combine(folder, "nuget.config");
         if (File.Exists(config))
         {
@@ -188,19 +190,12 @@ public sealed partial class ProjectWorkspace(IOptions<WorkspaceOptions> options)
         var file = Path.Combine(folder, "Directory.Packages.props");
         if (File.Exists(file))
         {
-            var version = GearsDataVersion();
             var text = File.ReadAllText(file);
-            // Workers from before the engine moved into Gears.Core named its old package.
-            var updated = GearsDataPackage().Replace(text.Replace("\"Gears.Runtime\"", "\"Gears.Core\"", StringComparison.Ordinal),
-                m => $"{m.Groups[1].Value}{version}{m.Groups[2].Value}");
-            // The connectors shipped with Gears move with the engine too.
-            foreach (var shipped in GeneratedWorker.ShippedConnectorPackages)
-                updated = new System.Text.RegularExpressions.Regex($"(<PackageVersion\\s+Include=\"{System.Text.RegularExpressions.Regex.Escape(shipped)}\"\\s+Version=\")[^\"]*(\")")
-                    .Replace(updated, m => $"{m.Groups[1].Value}{version}{m.Groups[2].Value}");
-            if (updated != text)
-                changed.Add($"Updated Gears.Data to {version}.");
-            // The framework packages a project pins move up with Gears.Data, never down: Gears.Data
-            // needs at least its own versions of them (a lower pin is a build error, NU1605).
+            var (updated, moved) = Packages.Pin(text);
+            if (moved.Count > 0)
+                changed.Add($"Updated the Gears packages: {string.Join(", ", moved)}.");
+            // The framework packages a project pins move up with the Gears packages, never down: they
+            // need at least their own versions of them (a lower pin is a build error, NU1605).
             foreach (var (package, least) in FrameworkPackages)
             {
                 var pinned = new System.Text.RegularExpressions.Regex($"(<PackageVersion\\s+Include=\"{System.Text.RegularExpressions.Regex.Escape(package)}\"\\s+Version=\")([^\"]+)(\")");
@@ -214,26 +209,23 @@ public sealed partial class ProjectWorkspace(IOptions<WorkspaceOptions> options)
             if (updated != text)
                 File.WriteAllText(file, updated);
             // A connector shipped since the project was made (SMB) is referenced by the app's targets, which are written again.
-            if (WorkerProject.AddPackages(folder, version))
+            if (WorkerProject.AddPackages(folder, Packages))
                 changed.Add("Added the packages of the connectors shipped with Gears.");
             // Node projects keep their own versions, but the engine moves with the project's.
+            var version = Packages[GearsPackages.Core];
             foreach (var node in WorkerProject.NodeProjects(folder))
             {
                 var path = Path.Combine(folder, node.Path.Replace('/', Path.DirectorySeparatorChar));
                 var project_ = File.ReadAllText(path);
-                var moved = NodeCorePackage().Replace(project_, m => $"{m.Groups[1].Value}{version}{m.Groups[2].Value}");
-                if (moved == project_)
+                var current = NodeCorePackage().Replace(project_, m => $"{m.Groups[1].Value}{version}{m.Groups[2].Value}");
+                if (current == project_)
                     continue;
-                File.WriteAllText(path, moved);
+                File.WriteAllText(path, current);
                 changed.Add($"Updated {node.Path}'s Gears.Core to {version}.");
             }
         }
         return changed.Count == 0 ? null : string.Join(" ", changed);
     }
-
-    // Gears.Data's packages, and the engine the Worker uses (Gears.Core), which shares their version.
-    [System.Text.RegularExpressions.GeneratedRegex(@"(<PackageVersion\s+Include=""Gears\.(?:Data\.[^""]+|Code\.[^""]+|Core)""\s+Version="")[^""]*("")")]
-    private static partial System.Text.RegularExpressions.Regex GearsDataPackage();
 
     // A node project's own reference to the engine.
     [System.Text.RegularExpressions.GeneratedRegex(@"(<PackageReference\s+Include=""Gears\.Core""\s+Version="")[^""]*("")")]
@@ -501,7 +493,7 @@ public sealed partial class ProjectWorkspace(IOptions<WorkspaceOptions> options)
     /// <summary>
     /// The Models library's references to the Gears.Data packages of the databases' providers
     /// (an <c>ItemGroup</c> Gears keeps, labelled <c>Gears databases</c>), and their versions in
-    /// <c>Directory.Packages.props</c>, at the version the project's Gears.Data.Core has.
+    /// <c>Directory.Packages.props</c>. The build brings the project's other packages up to match (<see cref="UpdatePackages"/>).
     /// </summary>
     private void AddProviderPackages(string folder, GearsProject project, IReadOnlyList<DataSourceProvider> providers)
     {
@@ -526,14 +518,13 @@ public sealed partial class ProjectWorkspace(IOptions<WorkspaceOptions> options)
         if (providers.Count == 0 || !File.Exists(props))
             return;
         var packages = File.ReadAllText(props);
-        var version = CorePackageVersion().Match(packages) is { Success: true } match ? match.Groups[1].Value : GearsDataVersion();
         var nl = packages.Contains("\r\n") ? "\r\n" : "\n";
         var added = packages;
         foreach (var provider in providers.Where(p => !packages.Contains($"Include=\"{Modeling.DatabaseCode.Package(p)}\"", StringComparison.Ordinal)))
         {
             var at = added.IndexOf("  </ItemGroup>", StringComparison.Ordinal);
             if (at >= 0)
-                added = added[..at] + $"    <PackageVersion Include=\"{Modeling.DatabaseCode.Package(provider)}\" Version=\"{version}\" />{nl}" + added[at..];
+                added = added[..at] + $"    <PackageVersion Include=\"{Modeling.DatabaseCode.Package(provider)}\" Version=\"{Packages[Modeling.DatabaseCode.Package(provider)]}\" />{nl}" + added[at..];
         }
         if (added != packages)
             File.WriteAllText(props, added);
@@ -542,8 +533,9 @@ public sealed partial class ProjectWorkspace(IOptions<WorkspaceOptions> options)
     [System.Text.RegularExpressions.GeneratedRegex(@"[ \t]*<ItemGroup Label=""Gears databases"">.*?</ItemGroup>\r?\n(\r?\n)?", System.Text.RegularExpressions.RegexOptions.Singleline)]
     private static partial System.Text.RegularExpressions.Regex DatabasePackages();
 
-    [System.Text.RegularExpressions.GeneratedRegex(@"<PackageVersion\s+Include=""Gears\.Data\.Core""\s+Version=""([^""]*)""")]
-    private static partial System.Text.RegularExpressions.Regex CorePackageVersion();
+    /// <summary>The version the project in <paramref name="folder"/> pins package <paramref name="id"/> at; null when it pins none.</summary>
+    private static string? Pinned(string folder, string id)
+        => Path.Combine(folder, "Directory.Packages.props") is var props && File.Exists(props) ? GearsPackages.Pinned(File.ReadAllText(props), id) : null;
 
     /// <summary><c>dotnet build</c> of the solution.</summary>
     public Task<ProcessResult> BuildAsync(GearsProject project, Action<string>? log, CancellationToken token = default)
@@ -651,7 +643,7 @@ public sealed partial class ProjectWorkspace(IOptions<WorkspaceOptions> options)
             return (built, source, kept);
         }
         var folder = GeneratedWorkerFolder(project, kind);
-        var packages = GeneratedWorker.Write(Options.TemplatesPath, source, folder, project.RootNamespace, project.Provider, ReadDataSourcesIn(source), GearsDataVersion());
+        var packages = GeneratedWorker.Write(Options.TemplatesPath, source, folder, project.RootNamespace, project.Provider, ReadDataSourcesIn(source), Packages);
         var build = await DotnetAsync(folder, ["build", GeneratedWorker.ProjectFile(folder, project.RootNamespace), "-nologo", "-v", "quiet", "-clp:NoSummary",
             "-nodeReuse:false", "-p:UseSharedCompilation=false"], null, log, token);
         return (build, folder, packages);
@@ -681,10 +673,7 @@ public sealed partial class ProjectWorkspace(IOptions<WorkspaceOptions> options)
         var folder = Path.Combine(Path.GetTempPath(), ConnectorTemplate, Guid.NewGuid().ToString("N"));
         try
         {
-            var version = Exists(project) && File.Exists(Path.Combine(Root(project), "Directory.Packages.props"))
-                && CorePackageVersion().Match(File.ReadAllText(Path.Combine(Root(project), "Directory.Packages.props"))) is { Success: true } match
-                ? match.Groups[1].Value
-                : GearsDataVersion();
+            var version = (Exists(project) ? Pinned(Root(project), GearsPackages.Core) : null) ?? Packages[GearsPackages.Core];
             var parameters = options.Parameters(name);
             parameters["gearsDataVersion"] = version;
             parameters["packageFeed"] = Feed();
@@ -981,8 +970,8 @@ public sealed partial class ProjectWorkspace(IOptions<WorkspaceOptions> options)
         => DotnetAsync(folder, ["publish", "-c", "Release", "-o", output, "-r", runtime, "--self-contained", "false", "-nologo",
             "-p:GenerateDocumentationFile=false"], null, log, token);
 
-    /// <summary>The Gears.Core version generated Workers use (the Gears.Data version).</summary>
-    public string CoreVersion() => GearsDataVersion();
+    /// <summary>The Gears.Core version generated Workers use.</summary>
+    public string CoreVersion() => Packages[GearsPackages.Core];
 
     /// <summary>The feed generated projects take <c>Gears.*</c> packages from, as their <c>nuget.config</c> has it.</summary>
     public string PackageFeed() => Feed();
@@ -1009,15 +998,16 @@ public sealed partial class ProjectWorkspace(IOptions<WorkspaceOptions> options)
         if (Uri.TryCreate(Options.PackageFeed, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
             return;
         var folder = Path.GetFullPath(Options.PackageFeed);
-        var version = GearsDataVersion();
-        // Projects take every Gears.* package from this feed (their nuget.config), so Gears.Data
+        // Projects take every Gears.* package from this feed (their nuget.config), so Gears.Framework
         // has to be in it too. NuGet names packages it downloads in lower case: either is found.
-        if (FeedPackage(folder, "Gears.Data.Core", version) is null)
+        var framework = Packages[GearsPackages.Framework];
+        if (FeedPackage(folder, GearsPackages.Framework, framework) is null)
             throw new GearsException(GearsError.Conflict,
-                $"The package feed ({folder}) has no Gears.Data.Core {version}, the Gears.Data version this Gears writes into projects. Run build/pack-local.ps1 (or update the feed), then try again.");
-        var file = FeedPackage(folder, "Gears.Core", version)
+                $"The package feed ({folder}) has no Gears.Framework {framework}, which this Gears writes into projects. Run build/pack-local.ps1 (or update the feed), then try again.");
+        var version = Packages[GearsPackages.Core];
+        var file = FeedPackage(folder, GearsPackages.Core, version)
             ?? throw new GearsException(GearsError.Conflict,
-                $"The package feed ({folder}) has Gears.Data {version} but no Gears.Core at that version, which the project's Worker needs. Run build/pack-local.ps1 (or update the feed), then try again.");
+                $"The package feed ({folder}) has no Gears.Core {version}, which the project's Worker needs. Run build/pack-local.ps1 (or update the feed), then try again.");
         var written = File.GetLastWriteTimeUtc(file);
         if (_checkedFeed is { } done && done.File == file && done.Written == written)
             return;
@@ -1038,35 +1028,21 @@ public sealed partial class ProjectWorkspace(IOptions<WorkspaceOptions> options)
     }
 
     /// <summary>
-    /// The Gears.Data version the project pins (its <c>Directory.Packages.props</c>), and the one this
+    /// The Gears.Framework version the project pins (its <c>Directory.Packages.props</c>), and the one this
     /// Gears writes into projects, which Update Development brings it to (Project-Dashboard-Plan step 4).
-    /// Null when it isn't known: no repository or pin yet, or no package feed set.
+    /// Null when it isn't known: no repository or pin yet, or no version in the templates.
     /// </summary>
     public (string? Pinned, string? Shipped) GearsDataVersions(GearsProject project)
     {
-        var file = Path.Combine(Root(project), "Directory.Packages.props");
-        var pinned = Exists(project) && File.Exists(file) && CorePackageVersion().Match(File.ReadAllText(file)) is { Success: true } match
-            ? match.Groups[1].Value
-            : null;
-        string? shipped;
-        try { shipped = GearsDataVersion(); }
-        catch (GearsException) { shipped = null; }
-        return (pinned, shipped);
+        // A project from before the framework was one package pins its old name.
+        var pinned = Exists(project) ? Pinned(Root(project), GearsPackages.Framework) ?? Pinned(Root(project), "Gears.Data.Core") : null;
+        return (pinned, Packages.Find(GearsPackages.Framework));
     }
 
-    /// <summary>
-    /// The Gears.Data version this Gears was built with (<c>GearsDataVersion</c> in Gears'
-    /// <c>Directory.Packages.props</c>), which generated projects get unless
-    /// <see cref="WorkspaceOptions.GearsDataVersion"/> says otherwise.
-    /// </summary>
-    public static string? BuiltGearsDataVersion { get; } = typeof(ProjectWorkspace).Assembly
-        .GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
-        .OfType<System.Reflection.AssemblyMetadataAttribute>()
-        .FirstOrDefault(a => a.Key == "GearsDataVersion")?.Value is { Length: > 0 } built ? built : null;
+    /// <summary>The version of each Gears package projects get: the configured one, else each package's own.</summary>
+    private GearsPackages Packages => _packages ??= string.IsNullOrWhiteSpace(Options.GearsDataVersion)
+        ? GearsPackages.Of(Options.TemplatesPath)
+        : GearsPackages.At(Options.GearsDataVersion.Trim());
 
-    /// <summary>The configured version, else the one this Gears was built with: it changes only with Gears.</summary>
-    private string GearsDataVersion()
-        => !string.IsNullOrWhiteSpace(Options.GearsDataVersion) ? Options.GearsDataVersion.Trim()
-            : BuiltGearsDataVersion
-              ?? throw new GearsException(GearsError.Conflict, "This Gears was built without a Gears.Data version (GearsDataVersion in Directory.Packages.props). Set Gears:Workspaces:GearsDataVersion.");
+    private GearsPackages? _packages;
 }
