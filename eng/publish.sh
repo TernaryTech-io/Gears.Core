@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds, packs and publishes Gears.Core. Run by the workflows; the same as Gears.Framework's, but for the feeds below.
+# Builds, tests, packs and publishes Gears.Core. Run by the workflows; the same as Gears.Framework's, but for the feeds below.
 #
 #   eng/publish.sh gitea <project.csproj>   needs PACKAGES_TOKEN
 #   eng/publish.sh nuget <project.csproj>   needs NUGET_API_KEY
@@ -98,6 +98,12 @@ cat > "$work/nuget.config" <<XML
 XML
 # NuGet remembers a feed's versions for 30 minutes, which would hide one that was just published.
 properties+=("-p:RestoreConfigFile=$work/nuget.config" -p:RestoreNoHttpCache=true)
+
+for tests in "$root"/tests/*/*.csproj; do
+  dotnet build "$tests" -c Release "${properties[@]}"
+  # Not through dotnet test, which needs ICU too: the tests bring their own, so they run with cultures on.
+  env -u DOTNET_SYSTEM_GLOBALIZATION_INVARIANT dotnet "$(dirname "$tests")/bin/Release/net10.0/$(basename "$tests" .csproj).dll"
+done
 
 pack() {
   rm -rf "$out"

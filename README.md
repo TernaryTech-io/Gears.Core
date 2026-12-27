@@ -117,7 +117,17 @@ Data access and code generation come from
 
 ```bash
 dotnet build
+dotnet test --project tests/Gears.Core.Tests
+dotnet test --project tests/Gears.Pipelines.Tests
 ```
+
+- **Whole projects:** the tests that make and build real projects are skipped until `bash eng/test-feed.sh` has
+  downloaded the Gears packages they need. The pipelines don't run them.
+- **Databases:** tests against other databases are skipped until their environment variable is set; each says which.
+- **The Studio:** three of its test files have to match what Gears.Core gives. They're checked when the Studio is at
+  `../Gears/src/Studio`, or where `GEARS_STUDIO` says. After a change, `GEARS_UPDATE_FIXTURES=1` writes them again.
+- **Templates:** projects are made from the Gears.Templates package at `GearsTemplatesVersion`. To test changes to
+  them, add `-p:GearsTemplatesPath=<folder>/content`.
 
 The versions of Gears.Framework and its providers are set by `GearsFrameworkVersion` in
 `Directory.Packages.props`.
