@@ -5,10 +5,13 @@
     <Description>The Gears domain: the Gears database records and data sources for every supported provider, licensing, setup, users, projects and members; and the automation engine (pipelines, their standard nodes, expressions, Converters), which a project's background Worker references as a package. No ASP.NET or CLI dependencies.</Description>
   </PropertyGroup>
 
-  <ItemGroup>
-    <!-- The Gears.Data version generated projects get (ProjectWorkspace), from Directory.Packages.props. -->
-    <AssemblyMetadata Include="GearsDataVersion" Value="$(GearsDataVersion)" />
-  </ItemGroup>
+  <!-- The Gears packages this is built with, from Directory.Packages.props: generated projects get no earlier ones (GearsPackages). -->
+  <Target Name="StampGearsPackages" BeforeTargets="GetAssemblyAttributes">
+    <ItemGroup>
+      <AssemblyMetadata Include="GearsPackage:%(PackageVersion.Identity)" Value="%(PackageVersion.Version)"
+                        Condition="$([System.String]::Copy('%(PackageVersion.Identity)').StartsWith('Gears.'))" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <PackageReference Include="CliWrap" />

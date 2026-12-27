@@ -42,10 +42,10 @@ public static partial class GeneratedWorker
     /// <param name="rootNamespace">The project's namespace.</param>
     /// <param name="provider">The project's provider.</param>
     /// <param name="sources">The External Data Sources at that commit (for the Database Data Sources' registration).</param>
-    /// <param name="fallbackVersion">The Gears.Core version when the checkout's package versions don't give one.</param>
+    /// <param name="fallback">The Gears packages' versions, for the ones the checkout's package versions don't give.</param>
     /// <returns>The node packages it uses, and the ones it couldn't.</returns>
     public static GeneratedWorkerPackages Write(string templatesPath, string source, string folder, string rootNamespace, DataSourceProvider provider,
-        IReadOnlyList<Modeling.DataSourceOptions> sources, string fallbackVersion)
+        IReadOnlyList<Modeling.DataSourceOptions> sources, GearsPackages fallback)
     {
         source = Path.GetFullPath(source);
         folder = Path.GetFullPath(folder);
@@ -103,9 +103,11 @@ public static partial class GeneratedWorker
         WorkerProject.WriteCodeNodes(source, worker, rootNamespace);
 
         var packages = WritePackages(source, worker, rootNamespace);
-        var versions = Versions(source);
+        var props = Path.Combine(source, "Directory.Packages.props");
+        var pins = File.Exists(props) ? File.ReadAllText(props) : "";
         WriteIfChanged(ProjectFile(folder, rootNamespace), Project(source, rootNamespace, packages.Packages,
-            versions.Core ?? fallbackVersion, versions.Hosting ?? ProjectWorkspace.FrameworkPackages["Microsoft.Extensions.Hosting"]));
+            id => GearsPackages.Pinned(pins, id) ?? fallback[id],
+            HostingVersion().Match(pins) is { Success: true } hosting ? hosting.Groups[1].Value : ProjectWorkspace.FrameworkPackages["Microsoft.Extensions.Hosting"]));
         return packages;
     }
 
@@ -150,7 +152,7 @@ public static partial class GeneratedWorker
         return new GeneratedWorkerPackages(packages, problems);
     }
 
-    private static string Project(string source, string rootNamespace, IReadOnlyList<NodePackage> packages, string coreVersion, string hostingVersion)
+    private static string Project(string source, string rootNamespace, IReadOnlyList<NodePackage> packages, Func<string, string> version, string hostingVersion)
     {
         string Path_(params string[] parts) => Escape(Path.Combine([source, .. parts]).Replace('\\', '/'));
         var text = new StringBuilder();
@@ -168,9 +170,9 @@ public static partial class GeneratedWorker
             .Append("    <ProjectReference Include=\"").Append(Path_("src", $"{rootNamespace}.Models", $"{rootNamespace}.Models.csproj")).Append("\" />\n")
             .Append("  </ItemGroup>\n\n")
             .Append("  <ItemGroup>\n")
-            .Append("    <PackageReference Include=\"Gears.Core\" Version=\"").Append(Escape(coreVersion)).Append("\" />\n")
-            // The connectors shipped with Gears, at the engine's version.
-            .Append(string.Concat(ShippedConnectorPackages.Select(p => $"    <PackageReference Include=\"{p}\" Version=\"{Escape(coreVersion)}\" />\n")))
+            .Append("    <PackageReference Include=\"Gears.Core\" Version=\"").Append(Escape(version(GearsPackages.Core))).Append("\" />\n")
+            // The connectors shipped with Gears.
+            .Append(string.Concat(ShippedConnectorPackages.Select(p => $"    <PackageReference Include=\"{p}\" Version=\"{Escape(version(p))}\" />\n")))
             .Append("    <PackageReference Include=\"Microsoft.Extensions.Hosting\" Version=\"").Append(Escape(hostingVersion)).Append("\" />\n");
         // A node project in the repository that uses the models by type depends on them: the Worker has their project.
         foreach (var dependency in packages.SelectMany(p => p.Dependencies)
@@ -213,17 +215,6 @@ public static partial class GeneratedWorker
         return text.ToString();
     }
 
-    /// <summary>The checkout's Gears.Core version (or Gears.Data's, which it shares) and its hosting version.</summary>
-    private static (string? Core, string? Hosting) Versions(string source)
-    {
-        var props = Path.Combine(source, "Directory.Packages.props");
-        if (!File.Exists(props))
-            return (null, null);
-        var text = File.ReadAllText(props);
-        string? Version(string id) => PackageVersion().Matches(text).FirstOrDefault(m => m.Groups[1].Value.Equals(id, StringComparison.OrdinalIgnoreCase))?.Groups[2].Value;
-        return (Version("Gears.Core") ?? Version("Gears.Data.Core"), Version("Microsoft.Extensions.Hosting"));
-    }
-
     /// <summary>A version or range's lowest version (<c>[1.2.0, )</c> → 1.2.0), for picking the later of two.</summary>
     private static System.Version LowerBound(string range)
     {
@@ -243,6 +234,6 @@ public static partial class GeneratedWorker
         File.WriteAllText(path, text);
     }
 
-    [GeneratedRegex(@"<PackageVersion\s+Include=""([^""]+)""\s+Version=""([^""]*)""")]
-    private static partial Regex PackageVersion();
+    [GeneratedRegex(@"<PackageVersion\s+Include=""Microsoft\.Extensions\.Hosting""\s+Version=""([^""]*)""")]
+    private static partial Regex HostingVersion();
 }

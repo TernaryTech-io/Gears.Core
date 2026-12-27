@@ -184,26 +184,40 @@ public sealed class PackageFeeds(IDataSourceProvider<IGearsRecord, Key> db, ISec
     /// <summary>The newest stable version (the newest prerelease when there's no stable one); null for none.</summary>
     public static string? Newest(IReadOnlyCollection<string> versions)
     {
+        var stable = versions.Where(v => !v.Contains('-')).ToList();
+        var pool = stable.Count > 0 ? stable : [.. versions];
+        return pool.Count == 0 ? null : pool.Aggregate((a, b) => Compare(a, b) >= 0 ? a : b);
+    }
+
+    /// <summary>Which of two versions is later, as NuGet orders them: a prerelease is before its release, and its numbers compare as numbers (<c>x.2</c> before <c>x.10</c>).</summary>
+    internal static int Compare(string a, string b)
+    {
         static (int[] Numbers, string? Pre) Parse(string v)
         {
             var dash = v.IndexOf('-');
             var core = (dash < 0 ? v : v[..dash]).Split('+')[0];
-            return ([.. core.Split('.').Select(p => int.TryParse(p, out var n) ? n : 0)], dash < 0 ? null : v[(dash + 1)..]);
+            return ([.. core.Split('.').Select(p => int.TryParse(p, out var n) ? n : 0)], dash < 0 ? null : v[(dash + 1)..].Split('+')[0]);
         }
-        static int Compare(string a, string b)
+        static int Label(string a, string b)
         {
-            var (x, xp) = Parse(a);
-            var (y, yp) = Parse(b);
-            for (var i = 0; i < Math.Max(x.Length, y.Length); i++)
+            var (x, y) = (a.Split('.'), b.Split('.'));
+            for (var i = 0; i < Math.Min(x.Length, y.Length); i++)
             {
-                var c = (i < x.Length ? x[i] : 0).CompareTo(i < y.Length ? y[i] : 0);
+                var (xn, yn) = (int.TryParse(x[i], out var n), int.TryParse(y[i], out var m));
+                var c = xn && yn ? n.CompareTo(m) : xn ? -1 : yn ? 1 : string.Compare(x[i], y[i], StringComparison.OrdinalIgnoreCase);
                 if (c != 0)
                     return c;
             }
-            return xp is null ? (yp is null ? 0 : 1) : yp is null ? -1 : string.CompareOrdinal(xp, yp);
+            return x.Length.CompareTo(y.Length);
         }
-        var stable = versions.Where(v => !v.Contains('-')).ToList();
-        var pool = stable.Count > 0 ? stable : [.. versions];
-        return pool.Count == 0 ? null : pool.Aggregate((a, b) => Compare(a, b) >= 0 ? a : b);
+        var (x, xp) = Parse(a);
+        var (y, yp) = Parse(b);
+        for (var i = 0; i < Math.Max(x.Length, y.Length); i++)
+        {
+            var c = (i < x.Length ? x[i] : 0).CompareTo(i < y.Length ? y[i] : 0);
+            if (c != 0)
+                return c;
+        }
+        return xp is null ? (yp is null ? 0 : 1) : yp is null ? -1 : Label(xp, yp);
     }
 }

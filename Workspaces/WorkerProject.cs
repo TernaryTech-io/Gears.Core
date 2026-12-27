@@ -45,21 +45,21 @@ public static partial class WorkerProject
     /// drops the packages in <c>.gears/nodes</c> whose node project is in <c>nodes/</c>. Returns
     /// whether anything changed; <paramref name="log"/> hears what moved.
     /// </summary>
-    public static bool Ensure(string templatesPath, string root, string rootNamespace, DataSourceProvider provider, string gearsDataVersion,
+    public static bool Ensure(string templatesPath, string root, string rootNamespace, DataSourceProvider provider, GearsPackages versions,
         IReadOnlyList<Modeling.DataSourceOptions> sources, Action<string>? log = null)
     {
         var changed = false;
         var moving = !IsCurrent(root, rootNamespace);
         if (!Exists(root, rootNamespace))
         {
-            Add(templatesPath, root, rootNamespace, provider, gearsDataVersion);
+            Add(templatesPath, root, rootNamespace, provider, versions);
             log?.Invoke($"  Added the Worker to the repository (src/{rootNamespace}.Worker): Gears no longer generates it outside.");
             changed = true;
         }
         else if (moving)
             log?.Invoke($"  Brought the Worker in src/{rootNamespace}.Worker into the current layout; its own files stay.");
         AddToSolution(root, rootNamespace);
-        AddPackages(root, gearsDataVersion);
+        AddPackages(root, versions);
         changed |= AddShippedConnectors(root, rootNamespace);
         changed |= Refresh(templatesPath, root, rootNamespace, provider);
         changed |= WriteDatabases(root, rootNamespace, sources);
@@ -255,9 +255,9 @@ public static partial class WorkerProject
     /// <param name="root">The repository (or checkout).</param>
     /// <param name="rootNamespace">The project's namespace.</param>
     /// <param name="provider">The project's provider.</param>
-    /// <param name="gearsDataVersion">The Gears.Data version, which the runtime package shares.</param>
+    /// <param name="versions">The Gears packages' versions.</param>
     /// <returns>Whether anything changed.</returns>
-    public static bool Add(string templatesPath, string root, string rootNamespace, DataSourceProvider provider, string gearsDataVersion)
+    public static bool Add(string templatesPath, string root, string rootNamespace, DataSourceProvider provider, GearsPackages versions)
     {
         if (Exists(root, rootNamespace))
             return false;
@@ -266,7 +266,7 @@ public static partial class WorkerProject
             path => path.StartsWith(TemplateFolder, StringComparison.Ordinal));
         WriteData(root, rootNamespace, provider);
         AddToSolution(root, rootNamespace);
-        AddPackages(root, gearsDataVersion);
+        AddPackages(root, versions);
         return true;
     }
 
@@ -295,6 +295,9 @@ public static partial class WorkerProject
     /// <summary>The packages Gears' own were once called, and what they're called now.</summary>
     private static readonly (string Old, string New)[] RenamedPackages =
     [
+        // Gears.Data's and Gears.Code's own packages became one.
+        ("Gears.Data.Core", "Gears.Framework"),
+        ("Gears.Code.Core", "Gears.Framework"),
         // The engine moved into Gears.Core.
         ("Gears.Runtime", "Gears.Core"),
         // Integrations were renamed connectors (Connectors-Plan C1).
@@ -302,14 +305,15 @@ public static partial class WorkerProject
     ];
 
     /// <summary>
-    /// A Worker from before one of Gears' packages was renamed (<see cref="RenamedPackages"/>)
-    /// references it by its old name: it references the new one now, in its project and the
-    /// package versions.
+    /// A project from before one of Gears' packages was renamed (<see cref="RenamedPackages"/>)
+    /// references it by its old name: it references the new one now, in the Models library, the
+    /// API host, the Worker and the package versions.
     /// </summary>
     internal static bool MoveOffOldPackages(string root, string rootNamespace)
     {
         var changed = false;
-        foreach (var file in new[] { Path.Combine(Folder(root, rootNamespace), $"{rootNamespace}.Worker.csproj"), Path.Combine(root, "Directory.Packages.props") })
+        var projects = new[] { "Models", "Api", "Worker" }.Select(p => Path.Combine(root, "src", $"{rootNamespace}.{p}", $"{rootNamespace}.{p}.csproj"));
+        foreach (var file in projects.Append(Path.Combine(root, "Directory.Packages.props")))
         {
             if (!File.Exists(file))
                 continue;
@@ -413,10 +417,10 @@ public static partial class WorkerProject
 
     /// <summary>
     /// Gives the package versions the ones the Worker and the app reference when they're missing:
-    /// the engine, each connector shipped with Gears (at <paramref name="gearsDataVersion"/>),
+    /// the engine, each connector shipped with Gears (at their <paramref name="versions"/>),
     /// and Hosting. Returns whether it changed.
     /// </summary>
-    internal static bool AddPackages(string root, string gearsDataVersion)
+    internal static bool AddPackages(string root, GearsPackages versions)
     {
         var file = Path.Combine(root, "Directory.Packages.props");
         if (!File.Exists(file))
@@ -425,10 +429,10 @@ public static partial class WorkerProject
         var newline = text.Contains("\r\n") ? "\r\n" : "\n";
         List<string> lines = [];
         if (!text.Contains("\"Gears.Core\"", StringComparison.Ordinal))
-            lines.Add($"    <PackageVersion Include=\"Gears.Core\" Version=\"{gearsDataVersion}\" />");
+            lines.Add($"    <PackageVersion Include=\"Gears.Core\" Version=\"{versions[GearsPackages.Core]}\" />");
         foreach (var shipped in GeneratedWorker.ShippedConnectorPackages)
             if (!text.Contains($"\"{shipped}\"", StringComparison.Ordinal))
-                lines.Add($"    <PackageVersion Include=\"{shipped}\" Version=\"{gearsDataVersion}\" />");
+                lines.Add($"    <PackageVersion Include=\"{shipped}\" Version=\"{versions[shipped]}\" />");
         if (!text.Contains("\"Microsoft.Extensions.Hosting\"", StringComparison.Ordinal))
             lines.Add($"    <PackageVersion Include=\"Microsoft.Extensions.Hosting\" Version=\"{ProjectWorkspace.FrameworkPackages["Microsoft.Extensions.Hosting"]}\" />");
         if (lines.Count == 0)

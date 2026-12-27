@@ -3,8 +3,6 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <!-- The Gears.Framework and Gears.Data.* packages Gears.Core is built against. -->
     <GearsFrameworkVersion>0.2.0</GearsFrameworkVersion>
-    <!-- The version Gears writes into the projects it generates (stamped into Gears.Core, see its csproj). -->
-    <GearsDataVersion>$(GearsFrameworkVersion)</GearsDataVersion>
   </PropertyGroup>
   <ItemGroup Label="Gears">
     <PackageVersion Include="Gears.Framework" Version="$(GearsFrameworkVersion)" />
