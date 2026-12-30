@@ -64,7 +64,7 @@ public sealed class WorkflowRunner(NodeHost host, IDataSourceProvider<IGearsReco
     public async Task<WorkflowRunInfo> RunAsync(GearsProject project, EnvironmentSlug environment, GearsUser? user, PipelineDefinition workflow,
         JsonObject? values, string trigger, string? startAt, Pipelines.Standard.WorkflowReply? reply, CancellationToken token = default)
     {
-        var order = Order(workflow);
+        var order = Order(workflow, host.Types(project, environment));
         var gate = _gates.GetOrAdd(project.Slug, _ => new Gate());
         if (Interlocked.Increment(ref gate.Waiting) > MaxRunning + MaxWaiting)
         {
@@ -146,7 +146,8 @@ public sealed class WorkflowRunner(NodeHost host, IDataSourceProvider<IGearsReco
                         foreach (var connection in workflow.From(node.Id, from))
                             arrived[connection.To].Add((state.Clone(), source));
                 }
-                if (NodeHost.TakesSets(node))
+                var sets = NodeHost.TakesSets(scope, node);
+                if (sets)
                 {
                     // Every item that reaches it, at once: everything before it has run (a Gather).
                     steps += items.Count;
@@ -164,7 +165,7 @@ public sealed class WorkflowRunner(NodeHost host, IDataSourceProvider<IGearsReco
                     foreach (var (state, from, source) in set.Emitted)
                         Send(0, state, from, source, true);
                 }
-                for (var i = 0; i < items.Count && !NodeHost.TakesSets(node); i++)
+                for (var i = 0; i < items.Count && !sets; i++)
                 {
                     if (++steps > MaxSteps)
                         throw new GearsException(GearsError.Validation, $"It ran more than {MaxSteps} steps, so it was stopped.");
@@ -175,7 +176,7 @@ public sealed class WorkflowRunner(NodeHost host, IDataSourceProvider<IGearsReco
                         Send(i, state, from, source ?? run.Source, true);
                     if (run.Result.Outcome is NodeOutcome.Success or NodeOutcome.Failure)
                         Send(i, run.State, output, run.Source, false);
-                    if (run.Result.Outcome == NodeOutcome.Failure && refused is null && NodeHost.Standard.Find(node.Type)?.Kind == NodeKind.Trigger
+                    if (run.Result.Outcome == NodeOutcome.Failure && refused is null && scope.Types.Find(node.Type)?.Kind == NodeKind.Trigger
                         && !workflow.From(node.Id, nameof(NodeOutcome.Failure)).Any())
                         refused = run.Result.Message ?? $"{node.Name ?? node.Id} refused what the run started with.";
                 }
@@ -224,9 +225,9 @@ public sealed class WorkflowRunner(NodeHost host, IDataSourceProvider<IGearsReco
     /// The nodes in the order items reach them (each after every node feeding it).
     /// </summary>
     /// <exception cref="GearsException">The workflow has a problem, no trigger, or a loop.</exception>
-    public static IReadOnlyList<NodeDefinition> Order(PipelineDefinition workflow)
+    public static IReadOnlyList<NodeDefinition> Order(PipelineDefinition workflow, NodeTypeRegistry? types = null)
     {
-        var problems = PipelineChecks.Check(workflow, NodeHost.Standard).Where(i => i.Severity == IssueSeverity.Error).ToList();
+        var problems = PipelineChecks.Check(workflow, types ?? NodeHost.Standard).Where(i => i.Severity == IssueSeverity.Error).ToList();
         if (problems.Count > 0)
             throw new GearsException(GearsError.Validation, string.Join(" ", problems.Take(3).Select(p => p.Message)));
         if (!workflow.EntryNodes().Any())

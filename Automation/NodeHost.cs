@@ -31,14 +31,18 @@ public sealed record NodeSetRun(IReadOnlyList<NodeRun> Items, IReadOnlyList<(Wor
 /// </summary>
 public sealed class NodeScope : IAsyncDisposable
 {
-    internal NodeScope(ServiceProvider services, ILogger log)
+    internal NodeScope(ServiceProvider services, ILogger log, NodeTypeRegistry? types = null)
     {
         Services = services;
+        Types = types ?? NodeHost.Standard;
         Log = log;
         Models = services.GetRequiredService<GearsModels>();
     }
 
     public ServiceProvider Services { get; }
+
+    /// <summary>The node types it runs: Gears' own, the shipped connectors', and the installed ones' its environment uses.</summary>
+    public NodeTypeRegistry Types { get; }
     public GearsModels Models { get; }
     public ILogger Log { get; }
 
@@ -57,6 +61,13 @@ public sealed class NodeHost(ModelLibraries libraries, ProjectWorkspace workspac
 
     // The engine's node types and the shipped connectors' (registered when the server starts).
     private static readonly Lazy<NodeTypeRegistry> StandardTypes = new(() => NodeTypeRegistry.FromAssemblies([.. Connectors.ShippedConnectors.WithEngine]));
+
+    /// <summary>
+    /// The node types the server runs for an environment: <see cref="Standard"/>, and those of the
+    /// installed connectors it uses (Connectors C5).
+    /// </summary>
+    public NodeTypeRegistry Types(GearsProject project, EnvironmentSlug environment)
+        => root.GetService<Connectors.ServerConnectors>()?.NodeTypes(project, environment) ?? Standard;
 
     /// <summary>The services for Development (Execute step and runs from the Studio).</summary>
     public Task<NodeScope> CreateAsync(GearsProject project, bool dryRun, ILogger log, CancellationToken token = default)
@@ -115,6 +126,9 @@ public sealed class NodeHost(ModelLibraries libraries, ProjectWorkspace workspac
         services.AddSingleton(loggers);
         services.AddSingleton(typeof(ILogger<>), typeof(Logger<>));
         services.AddSingleton<IConfiguration>(configuration);
+        // API data sources' tables: opened with the environment's connectors, and what's read shared with the server's other readers.
+        services.AddSingleton(root.GetRequiredService<Connectors.ProjectConnectors>().ServerRegistry(project, environment));
+        services.AddSingleton(root.GetRequiredService<Connectors.EnvironmentTables>().Reads(project, environment));
         models.RegisterDatabases(services, configuration);
         if (!dryRun)
             models.RegisterProjectDatabase(services, configuration);
@@ -153,11 +167,11 @@ public sealed class NodeHost(ModelLibraries libraries, ProjectWorkspace workspac
         if (root.GetService<IHttpClientFactory>() is { } clients)
             services.AddSingleton(clients);
         configure?.Invoke(services);
-        return new NodeScope(services.BuildServiceProvider(), log);
+        return new NodeScope(services.BuildServiceProvider(), log, Types(project, environment));
     }
 
     /// <summary>Whether a node takes items in sets (Gather): a workflow runs it once with every item that reaches it.</summary>
-    public static bool TakesSets(NodeDefinition node) => Standard.Find(node.Type) is { } type && typeof(ISetNode).IsAssignableFrom(type.Type);
+    public static bool TakesSets(NodeScope scope, NodeDefinition node) => scope.Types.Find(node.Type) is { } type && typeof(ISetNode).IsAssignableFrom(type.Type);
 
     /// <summary>
     /// Runs a node that takes items in sets over every item that reached it, at once, in a scope of
@@ -168,8 +182,8 @@ public sealed class NodeHost(ModelLibraries libraries, ProjectWorkspace workspac
     public static async Task<NodeSetRun> RunSetAsync(NodeScope scope, PipelineDefinition pipeline, NodeDefinition node, Guid runId,
         IReadOnlyList<(WorkState State, SourceRef? Source)> inputs, CancellationToken token)
     {
-        var type = Standard.Find(node.Type)
-            ?? throw new GearsException(GearsError.Validation, $"{node.Type} isn't one of Gears' own node types: it runs only in the Worker, so it can't run on the server.");
+        var type = scope.Types.Find(node.Type)
+            ?? throw new GearsException(GearsError.Validation, $"{node.Type} isn't one of Gears' own node types or an installed connector's: it runs only in the Worker, so it can't run on the server.");
         if (!typeof(ISetNode).IsAssignableFrom(type.Type))
             throw new GearsException(GearsError.Validation, $"{type.Name} takes one item at a time.");
         await using var services = scope.Services.CreateAsyncScope();
@@ -199,8 +213,8 @@ public sealed class NodeHost(ModelLibraries libraries, ProjectWorkspace workspac
     public static async Task<NodeRun> RunAsync(NodeScope scope, PipelineDefinition pipeline, NodeDefinition node, Guid runId, WorkState input, SourceRef? source,
         CancellationToken token)
     {
-        var type = Standard.Find(node.Type)
-            ?? throw new GearsException(GearsError.Validation, $"{node.Type} isn't one of Gears' own node types: it runs only in the Worker, so it can't run on the server.");
+        var type = scope.Types.Find(node.Type)
+            ?? throw new GearsException(GearsError.Validation, $"{node.Type} isn't one of Gears' own node types or an installed connector's: it runs only in the Worker, so it can't run on the server.");
         if (type.WorkerOnly)
             throw new GearsException(GearsError.Validation, $"{type.Name} runs only in the Worker, built with its pipeline, so it can't run on the server.");
         if (typeof(ISetNode).IsAssignableFrom(type.Type))

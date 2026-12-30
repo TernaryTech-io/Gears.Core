@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Gears.Pipelines;
 using Gears.Records;
 using Gears.Sharing;
 using Gears.Workspaces;
@@ -459,6 +460,7 @@ public sealed class ServerConnectors(InstalledConnectors installed, ProjectWorks
 {
     private readonly ConcurrentDictionary<string, (long Length, DateTime Written, string Hash)> _hashes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ConnectorRegistry> _registries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, NodeTypeRegistry> _nodeTypes = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Lazy<ConnectorRegistry> Shipped = new(ShippedConnectors.Registry);
 
     /// <summary>The installed connectors the environment uses: the ones it keeps the same package of.</summary>
@@ -484,17 +486,11 @@ public sealed class ServerConnectors(InstalledConnectors installed, ProjectWorks
         var used = InUse(project, slug);
         if (used.Count == 0)
             return Shipped.Value;
-        var key = string.Join('|', used.Select(c => $"{c.Id}/{c.Version}").Order(StringComparer.OrdinalIgnoreCase));
+        var key = Key(used);
         if (_registries.TryGetValue(key, out var kept))
             return kept;
-        List<Assembly> assemblies = [.. ShippedConnectors.Assemblies];
-        foreach (var connector in used)
-        {
-            try { assemblies.Add(installed.Load(connector)); }
-            catch (GearsException e) { log.LogWarning("{Id} {Version} isn't run on the server: {Reason}", connector.Id, connector.Version, e.Message); }
-        }
         ConnectorRegistry registry;
-        try { registry = ConnectorRegistry.FromAssemblies(assemblies); }
+        try { registry = ConnectorRegistry.FromAssemblies([.. ShippedConnectors.Assemblies, .. Load(used)]); }
         catch (Exception e) when (InstalledConnectors.IsLoadFailure(e))
         {
             // Two of the project's installed connectors clash, or one no longer fits this Gears: only the shipped ones run here.
@@ -502,6 +498,43 @@ public sealed class ServerConnectors(InstalledConnectors installed, ProjectWorks
             return Shipped.Value;
         }
         return _registries.GetOrAdd(key, registry);
+    }
+
+    /// <summary>
+    /// The node types the server runs for the environment, in its workflows: Gears' own, the
+    /// shipped connectors', and those of the installed ones it uses.
+    /// </summary>
+    public NodeTypeRegistry NodeTypes(GearsProject project, EnvironmentSlug slug)
+    {
+        var used = InUse(project, slug);
+        if (used.Count == 0)
+            return Automation.NodeHost.Standard;
+        var key = Key(used);
+        if (_nodeTypes.TryGetValue(key, out var kept))
+            return kept;
+        NodeTypeRegistry types;
+        try { types = NodeTypeRegistry.FromAssemblies([.. ShippedConnectors.WithEngine, .. Load(used)]); }
+        catch (Exception e) when (e is ArgumentException || InstalledConnectors.IsLoadFailure(e))
+        {
+            // Two node types use one key, or a connector no longer fits this Gears.
+            log.LogWarning("{Project}'s installed connectors' nodes can't run on the server: {Reason}", project.Name, e.Message);
+            return Automation.NodeHost.Standard;
+        }
+        return _nodeTypes.GetOrAdd(key, types);
+    }
+
+    private static string Key(IEnumerable<InstalledConnector> used)
+        => string.Join('|', used.Select(c => $"{c.Id}/{c.Version}").Order(StringComparer.OrdinalIgnoreCase));
+
+    private List<Assembly> Load(IEnumerable<InstalledConnector> used)
+    {
+        List<Assembly> assemblies = [];
+        foreach (var connector in used)
+        {
+            try { assemblies.Add(installed.Load(connector)); }
+            catch (GearsException e) { log.LogWarning("{Id} {Version} isn't run on the server: {Reason}", connector.Id, connector.Version, e.Message); }
+        }
+        return assemblies;
     }
 
     /// <summary>The projects whose repository or environment checkouts keep the installed connector, by slug.</summary>

@@ -149,7 +149,7 @@ namespace Gears.Core.Tests
             Assert.Equal(["Sample"], connector.Storages);
             Assert.Equal(["sample-service.folders"], connector.Options);
             Assert.Contains("SampleListFolder", connector.NodeTypes);
-            Assert.Equal(["sample-db"], connector.Databases);
+            Assert.Equal(["sample-db", "sample-sheets"], connector.Databases.Order());
 
             var node = NodeTypeRegistry.FromAssemblies(typeof(SampleCredentials).Assembly).Find("SampleListFolder")!;
             Assert.Equal("sample-service", node.Connector);
@@ -528,7 +528,7 @@ namespace Gears.Core.Tests
             Assert.True(shape.Fields.Single(f => f.Name == "secret").Secret);
             Assert.Equal("Folder", Assert.Single(connector.Storages).Settings.Single(f => f.Name == "root").Label);
             Assert.Equal(["sample-service.folders"], connector.Options);
-            var database = Assert.Single(connector.Databases!);
+            var database = connector.Databases!.Single(d => d.Kind == "sample-db");
             Assert.Equal(("sample-db", DataSourceProvider.Sqlite, "sample", "sample-service"), (database.Kind, database.Provider, database.Credentials, database.Connector));
             Assert.Equal("database", Assert.Single(database.Settings).Name);
             Assert.Contains(ConnectorCatalog.BuiltInShapes, s => s.Key == "apiKey" && !s.Testable);

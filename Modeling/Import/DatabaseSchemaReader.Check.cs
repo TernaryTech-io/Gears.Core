@@ -191,5 +191,5 @@ public static partial class DatabaseSchemaReader
 
     private static readonly JsonSerializerOptions CopyJson = new(JsonSerializerDefaults.Web);
 
-    private static RecordModel Copy(RecordModel model) => JsonSerializer.Deserialize<RecordModel>(JsonSerializer.Serialize(model, CopyJson), CopyJson)!;
+    internal static RecordModel Copy(RecordModel model) => JsonSerializer.Deserialize<RecordModel>(JsonSerializer.Serialize(model, CopyJson), CopyJson)!;
 }

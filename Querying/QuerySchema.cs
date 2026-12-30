@@ -134,6 +134,7 @@ public static class QuerySchema
         DataSourceProvider.DuckDb => QueryDialect.DuckDb,
         DataSourceProvider.Snowflake => QueryDialect.Snowflake,
         DataSourceProvider.Cosmos => QueryDialect.Cosmos,
+        DataSourceProvider.Api => QueryDialect.Memory,
         _ => throw new GearsException(GearsError.Validation, $"{provider} databases can't be queried.")
     };
 

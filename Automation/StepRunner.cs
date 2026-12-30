@@ -47,10 +47,14 @@ public sealed class StepRunner(NodeHost host)
     public async Task<StepResult> RunAsync(GearsProject project, PipelineDefinition pipeline, string nodeId, IReadOnlyList<JsonObject> inputs, CancellationToken token = default)
     {
         var node = pipeline.Node(nodeId) ?? throw new GearsException(GearsError.NotFound, $"The pipeline has no node {nodeId}.");
-        var type = NodeHost.Standard.Find(node.Type)
-            ?? throw new GearsException(GearsError.Validation, $"{node.Type} isn't one of Gears' own node types: it runs only in the Worker, so it can't be executed here.");
+        var type = host.Types(project, EnvironmentSlug.Development).Find(node.Type)
+            ?? throw new GearsException(GearsError.Validation, $"{node.Type} isn't one of Gears' own node types or an installed connector's: it runs only in the Worker, so it can't be executed here.");
         if (type.WorkerOnly)
             throw new GearsException(GearsError.Validation, $"{type.Name} runs only in the Worker, built with its pipeline, so it can't be executed here. Start a run to try it.");
+        // An installed connector's node is trusted to write nothing here when it takes the run's options, which say so.
+        if (NodeHost.Standard.Find(node.Type) is null
+            && !type.Type.GetConstructors().Any(c => c.GetParameters().Any(p => p.ParameterType == typeof(Pipelines.Data.NodeRunOptions))))
+            throw new GearsException(GearsError.Validation, $"{type.Name} can't be executed on its own: it doesn't say that it can run without changing anything. Start a run to try it.");
         if (inputs.Count > MaxInputs)
             throw new GearsException(GearsError.Validation, $"Execute step takes at most {MaxInputs} input items.");
         if (typeof(ISetNode).IsAssignableFrom(type.Type))

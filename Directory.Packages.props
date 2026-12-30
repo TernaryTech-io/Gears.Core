@@ -2,7 +2,7 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <!-- The Gears.Framework and Gears.Data.* packages Gears.Core is built against. -->
-    <GearsFrameworkVersion>0.3.3</GearsFrameworkVersion>
+    <GearsFrameworkVersion>0.3.4</GearsFrameworkVersion>
     <!-- The Gears.Templates package the tests make projects from. -->
     <GearsTemplatesVersion>0.1.1</GearsTemplatesVersion>
   </PropertyGroup>
