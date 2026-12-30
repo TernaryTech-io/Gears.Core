@@ -134,12 +134,3 @@ public sealed class DataSourceNode(GearsDefinitions definitions, GearsModels mod
         return values;
     }
 }
-
-/// <summary>Extract from a REST API: a stub until API data sources come (Automation A6).</summary>
-[NodeType("External API", Key = "ExternalApi", Category = "Extract", Kind = NodeKind.App,
-    Description = "Reads records from a REST API. Coming with API data sources and connectors (A6).")]
-public sealed class ExternalApiNode : Node<NoSettings>
-{
-    public override Task<NodeResult> RunAsync(NodeContext context)
-        => Task.FromResult(Failure("API data sources aren't here yet: they come with connectors (Automation A6)."));
-}

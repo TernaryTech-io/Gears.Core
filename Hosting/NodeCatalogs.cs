@@ -16,11 +16,12 @@ namespace Gears.Hosting;
 /// <c>Standard</c>: one of Gears' own (in Gears.Core), which needs no Worker build to be offered.
 /// <c>Package</c>: the node package it's from, in the palette.
 /// <c>WorkerOnly</c>: it runs only in the Worker (the Code node): not in workflows, nor with Execute step.
-/// </remarks>
 /// <c>Connector</c>: the key of the connector it's part of; null for none.
+/// <c>OnServer</c>: an installed connector's that the server runs, so workflows have it too.
+/// </remarks>
 public sealed record NodeTypeInfo(string Key, string Name, string? Category, string? Description, string Gather, bool ChangesShape,
     IReadOnlyList<string> Outputs, IReadOnlyList<NodeSettingField> Settings, string? Assembly, string? OutputsFrom = null,
-    string? Kind = null, bool Standard = false, string? Package = null, bool WorkerOnly = false, string? Connector = null)
+    string? Kind = null, bool Standard = false, string? Package = null, bool WorkerOnly = false, string? Connector = null, bool OnServer = false)
 {
     /// <summary>For a trigger: an example of the item it sends (<see cref="NodeTypeAttribute.Sends"/>); null when it doesn't say, or from a Worker built before it.</summary>
     public System.Text.Json.Nodes.JsonObject? Sends { get; init; }

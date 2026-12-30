@@ -170,21 +170,45 @@ public sealed class ConnectorRegistry
         CancellationToken token = default)
     {
         var descriptor = DatabaseKind(kind) ?? throw new GearsException(GearsError.NotFound, $"Gears has no database kind {kind}: is its connector added to the project?");
-        var capability = descriptor.Capability;
-        var read = ReadSettings(capability.SettingsType, settings, $"The {descriptor.Name} connection");
-        object? credentials = null;
-        if (capability.CredentialsType is { } shape)
-        {
-            if (string.IsNullOrWhiteSpace(credential))
-                throw new GearsException(GearsError.Validation, $"{descriptor.Name} connections sign in: name a credential.");
-            var reader = services.GetService<IConnectorCredentials>()
-                ?? throw new InvalidOperationException("Reading credentials needs IConnectorCredentials in the services.");
-            credentials = reader.Get(credential, shape);
-        }
-        var resolved = await capability.ConnectAsync(read, credentials, services, token);
+        var (read, credentials) = OpenDatabase(descriptor, settings, credential, services);
+        // Tables that aren't in a database: whoever reads them opens them (OpenTables).
+        if (descriptor.Capability is ITableCapability)
+            return new ResolvedConnection(TableConnection.Write(descriptor.Kind, settings, credential));
+        var resolved = await descriptor.Capability.ConnectAsync(read, credentials, services, token);
         if (string.IsNullOrWhiteSpace(resolved?.ConnectionString))
             throw new GearsException(GearsError.Validation, $"The {descriptor.Name} connector resolved no connection string.");
         return resolved;
+    }
+
+    /// <summary>
+    /// Opens the tables a connection is for (<see cref="TableConnection"/>, as
+    /// <see cref="ResolveDatabaseAsync"/> writes it for an <see cref="ITableCapability"/>).
+    /// </summary>
+    /// <param name="connection">The connection.</param>
+    /// <param name="services">Services with <see cref="IConnectorCredentials"/>, passed on to the capability.</param>
+    /// <exception cref="GearsException">It isn't one, its connector isn't here, or its settings or credential can't be read.</exception>
+    public Gears.Data.Tables.ITableClient OpenTables(string connection, IServiceProvider services)
+    {
+        var (kind, settings, credential) = TableConnection.Read(connection)
+            ?? throw new GearsException(GearsError.Validation, "The connection isn't an API data source's: it doesn't name its connector.");
+        var descriptor = DatabaseKind(kind) ?? throw new GearsException(GearsError.NotFound, $"{kind} can't be opened here: its connector isn't one this host has.");
+        if (descriptor.Capability is not ITableCapability capability)
+            throw new GearsException(GearsError.Validation, $"{descriptor.Name} is a database, reached by its connection string.");
+        var (read, credentials) = OpenDatabase(descriptor, settings, credential, services);
+        return capability.Open(read, credentials, services);
+    }
+
+    /// <summary>A database kind's settings, read and checked, and its credential, read from the Vault.</summary>
+    private static (object Settings, object? Credentials) OpenDatabase(DatabaseKindDescriptor descriptor, JsonObject settings, string? credential, IServiceProvider services)
+    {
+        var read = ReadSettings(descriptor.Capability.SettingsType, settings, $"The {descriptor.Name} connection");
+        if (descriptor.Capability.CredentialsType is not { } shape)
+            return (read, null);
+        if (string.IsNullOrWhiteSpace(credential))
+            throw new GearsException(GearsError.Validation, $"{descriptor.Name} connections sign in: name a credential.");
+        var reader = services.GetService<IConnectorCredentials>()
+            ?? throw new InvalidOperationException("Reading credentials needs IConnectorCredentials in the services.");
+        return (read, reader.Get(credential, shape));
     }
 
     /// <summary>

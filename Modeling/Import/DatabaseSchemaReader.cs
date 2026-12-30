@@ -350,7 +350,7 @@ public static partial class DatabaseSchemaReader
         => string.Equals(table.Name, name, StringComparison.OrdinalIgnoreCase)
             && (schema is null || string.Equals(Blank(table.Schema), Blank(schema), StringComparison.OrdinalIgnoreCase));
 
-    private static string Unique(string name, HashSet<string> taken)
+    internal static string Unique(string name, HashSet<string> taken)
     {
         var unique = name;
         for (var n = 2; !taken.Add(unique); n++)

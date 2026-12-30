@@ -306,14 +306,16 @@ public static partial class ExternalDataSources
             var old = before.FirstOrDefault(b => b.Name == (original ?? source.Name));
             if (old is null)
                 yield return new ModelChange(ChangeRisk.Safe, source.Name, source.Database is { } database
-                    ? $"New {(database.ReadOnly ? "read-only " : "")}{ProviderName(database.Provider)} database, connected {(database.Connector is { } kind ? $"by the {kind} connector, from" : "with")} the Vault secret {database.Secret}{Read(source)}."
+                    ? $"New {(database.ReadOnly ? "read-only " : "")}{(IsApi(database.Provider) ? "API data source" : $"{ProviderName(database.Provider)} database")}, connected {(database.Connector is { } kind ? $"by the {kind} connector, from" : "with")} the Vault secret {database.Secret}{Read(source)}."
                     : $"New {source.Kind} data source{Read(source)}.");
             else if (!Same([old with { Name = source.Name }], [source]))
                 yield return new ModelChange(ChangeRisk.Safe, source.Name, old.Name != source.Name ? $"Renamed from {old.Name}." : "Changed its settings or model.");
         }
         foreach (var old in before.Where(b => !after.DataSources.Any(s => (s.OriginalName ?? s.Name) == b.Name)))
             yield return new ModelChange(ChangeRisk.Safe, old.Name, old.Kind == DataSourceKind.Database
-                ? $"Removed. The database isn't touched, and its connection string stays in each environment's Vault ({old.Database?.Secret})."
+                ? IsApi(old.Database?.Provider)
+                    ? $"Removed. What it reads isn't touched, and its settings stay in each environment's Vault ({old.Database?.Secret})."
+                    : $"Removed. The database isn't touched, and its connection string stays in each environment's Vault ({old.Database?.Secret})."
                 : "Removed. Its files stay in each environment's Project Database.");
     }
 
@@ -338,6 +340,12 @@ public static partial class ExternalDataSources
     /// </summary>
     public static bool IsDocumentDatabase(DataSourceProvider? provider)
         => provider is DataSourceProvider.MongoDb or DataSourceProvider.LiteDb or DataSourceProvider.Cosmos;
+
+    /// <summary>
+    /// Whether a data source's tables are an API's (Google Sheets, Excel) rather than a database's:
+    /// opened by a connector (<see cref="Connectors.ITableCapability"/>), and queried in memory.
+    /// </summary>
+    public static bool IsApi(DataSourceProvider? provider) => provider == DataSourceProvider.Api;
 
     /// <summary>The field a document database keys its documents by: <c>_id</c>, or Azure Cosmos DB's <c>id</c>.</summary>
     public static string DocumentKey(DataSourceProvider? provider) => provider == DataSourceProvider.Cosmos ? "id" : "_id";
@@ -364,6 +372,7 @@ public static partial class ExternalDataSources
         DataSourceProvider.DuckDb => "DuckDB",
         DataSourceProvider.Snowflake => "Snowflake",
         DataSourceProvider.Cosmos => "Azure Cosmos DB",
+        DataSourceProvider.Api => "API",
         _ => provider.ToString()
     };
 
@@ -374,7 +383,12 @@ public static partial class ExternalDataSources
             issues.Add(new ModelIssue($"{path}.database", $"{name}: say which database it connects to."));
             return;
         }
-        if (!DatabaseProviders.Contains(database.Provider))
+        if (IsApi(database.Provider))
+        {
+            if (string.IsNullOrWhiteSpace(database.Connector))
+                issues.Add(new ModelIssue($"{path}.database.connector", $"{name}: say which connector reaches its API."));
+        }
+        else if (!DatabaseProviders.Contains(database.Provider))
             issues.Add(new ModelIssue($"{path}.database.provider", $"{name}: Gears connects to {ProviderNames} databases, not {ProviderName(database.Provider)}."));
         if (!Vault.ProjectVault.IsSecretName(database.Secret.Trim()))
             issues.Add(new ModelIssue($"{path}.database.secret", $"{name}: the Vault secret's name starts with a letter and has only letters, digits, dots, dashes, underscores and colons, in at most 100 characters."));

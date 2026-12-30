@@ -31,6 +31,13 @@ public interface IDatabaseCapability
     /// <summary>The provider its connections are for: one of the External Data Source providers.</summary>
     DataSourceProvider Provider { get; }
 
+    /// <summary>
+    /// Whether the Studio lists it with the API Data Sources: another application reached through
+    /// its API, whatever holds its tables. True for tables that aren't in a database
+    /// (<see cref="ITableCapability"/>), and for a connector that says so (Supabase).
+    /// </summary>
+    bool Api => Provider == DataSourceProvider.Api;
+
     /// <summary>The settings class for where the database is (its server, its database, pickers), drawn as a form.</summary>
     Type SettingsType { get; }
 
@@ -63,6 +70,9 @@ public abstract class DatabaseCapability<TSettings, TCredentials> : IDatabaseCap
     public abstract DataSourceProvider Provider { get; }
 
     /// <inheritdoc/>
+    public virtual bool Api => Provider == DataSourceProvider.Api;
+
+    /// <inheritdoc/>
     public Type SettingsType => typeof(TSettings);
 
     /// <inheritdoc/>
@@ -90,6 +100,9 @@ public abstract class DatabaseCapability<TSettings> : IDatabaseCapability where 
 
     /// <inheritdoc/>
     public abstract DataSourceProvider Provider { get; }
+
+    /// <inheritdoc/>
+    public virtual bool Api => Provider == DataSourceProvider.Api;
 
     /// <inheritdoc/>
     public Type SettingsType => typeof(TSettings);

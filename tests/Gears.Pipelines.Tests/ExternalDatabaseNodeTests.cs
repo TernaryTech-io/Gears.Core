@@ -140,6 +140,45 @@ public sealed class ExternalDatabaseNodeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_External_API_node_reads_a_sheets_rows()
+    {
+        var sheets = new Gears.Core.Tests.MemorySheets { Sheets = { ["Leads"] = [["Full Name", "Budget"], ["Ann", 10m], ["Bob", 250m], ["Cy", "lots"]] } };
+        var services = new ServiceCollection().AddLogging().AddSingleton<Gears.Data.Tables.ITableClientFactory>(sheets);
+        Gears.Data.Tables.ApiDataSourceExtensions.UseApiDataSource<ITestSheets>(services, new DatabaseSettings { ConnectionString = "{\"$database\":\"sheets\"}" });
+        var definitions = new GearsDefinitions
+        {
+            DataSources = [new DataSourceOptions("Lead Sheets", null, DataSourceKind.Database, null, null, null, Models:
+                [new RecordModel { Name = nameof(TestLead), Properties = [new PropertyModel { Name = "FullName" }, new PropertyModel { Name = "Budget", Type = PropertyType.Decimal }] }],
+                Database: new DatabaseConnection { Provider = DataSourceProvider.Api, Connector = "sheets", Secret = "LeadSheets.Connection" })]
+        };
+        await using var scope = services.AddSingleton(definitions).AddSingleton(_kept)
+            .AddSingleton(sp => new GearsModels(sp, [typeof(ITestSheets)], [])).BuildServiceProvider();
+        var settings = Filtered("Budget", "GreaterThan", "100");
+        settings["source"] = "Lead Sheets";
+        settings["models"] = new JsonArray(nameof(TestLead));
+        settings["filters"] = new JsonObject { [nameof(TestLead)] = settings["filters"]![nameof(TestCustomer)]!.DeepClone() };
+        var pipeline = new PipelineDefinition
+        {
+            Name = "leads",
+            Nodes =
+            [
+                new NodeDefinition { Id = "read", Type = "ExternalApi", Settings = settings },
+                new NodeDefinition { Id = "keep", Type = "KeepStates", Settings = new JsonObject { ["model"] = nameof(TestLead) } }
+            ],
+            Connections = [new NodeConnection { From = "read", Output = nameof(TestLead), To = "keep" }]
+        };
+        Assert.Empty(PipelineChecks.Check(pipeline, Types));
+        var runtime = new PipelineRuntime(new InMemoryWorkStore(), Types, [pipeline], scope);
+        await runtime.StartAsync(pipeline.Name, [new WorkSeed(WorkState.Of([]), null)]);
+        var worker = runtime.Worker(new WorkerSettings { BatchSize = 500 });
+        while (await worker.RunOnceAsync() > 0) { }
+
+        var lead = Assert.Single(_kept.States);
+        Assert.Equal("Bob", (string?)lead.Values["FullName"]);
+        Assert.Equal((nameof(TestLead), "3"), (lead.Source!.Type, lead.Source.Id));
+    }
+
+    [Fact]
     public async Task A_filter_that_doesnt_fit_fails_the_run_at_the_node()
     {
         var counts = await RunAsync(Definitions(null), Filtered("Nowhere", "Equals", "x"));

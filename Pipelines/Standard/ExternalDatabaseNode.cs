@@ -7,12 +7,11 @@ using Gears.Pipelines.Data;
 
 namespace Gears.Pipelines.Standard;
 
-/// <summary>The External Database node's settings.</summary>
-public sealed class ExternalDatabaseSettings
+/// <summary>The settings of the nodes that read an External Data Source's tables live.</summary>
+public abstract class ExternalRecordsSettings
 {
-    [Required, Picks(SettingPicks.DataSource, Kinds = "Database")]
-    [Display(Name = "Database", Description = "A Database Data Source: another application's database.")]
-    public string? Source { get; set; }
+    /// <summary>The External Data Source's name.</summary>
+    public abstract string? Source { get; set; }
 
     [Picks(SettingPicks.SourceModels, Of = nameof(Source))]
     [Display(Name = "Tables", Description = "Its models (tables and views) to read. Each gets an output of its own, which its records leave by.")]
@@ -21,6 +20,22 @@ public sealed class ExternalDatabaseSettings
     [Picks(SettingPicks.Filters, Of = nameof(Models))]
     [Display(Name = "Filters", Description = "Which records of each to read, as the Query Builder filters them. All of them otherwise.")]
     public Dictionary<string, FilterGroup> Filters { get; set; } = [];
+}
+
+/// <summary>The External Database node's settings.</summary>
+public sealed class ExternalDatabaseSettings : ExternalRecordsSettings
+{
+    [Required, Picks(SettingPicks.DataSource, Kinds = "Database")]
+    [Display(Name = "Database", Description = "A Database Data Source: another application's database.", Order = -1)]
+    public override string? Source { get; set; }
+}
+
+/// <summary>The External API node's settings.</summary>
+public sealed class ExternalApiSettings : ExternalRecordsSettings
+{
+    [Required, Picks(SettingPicks.DataSource, Kinds = "Api")]
+    [Display(Name = "API", Description = "An API Data Source: Google Sheets, Excel, Supabase.", Order = -1)]
+    public override string? Source { get; set; }
 }
 
 /// <summary>
@@ -33,7 +48,24 @@ public sealed class ExternalDatabaseSettings
 [NodeType("External Database", Key = "ExternalDatabase", Category = "Extract", Kind = NodeKind.App,
     Description = "Reads tables and views of another application's database: a work item per record, out of an output per model.")]
 [OutputsFrom(nameof(ExternalDatabaseSettings.Models))]
-public sealed class ExternalDatabaseNode(GearsDefinitions definitions, GearsModels models) : Node<ExternalDatabaseSettings>
+public sealed class ExternalDatabaseNode(GearsDefinitions definitions, GearsModels models) : ExternalRecordsNode<ExternalDatabaseSettings>(definitions, models)
+{
+}
+
+/// <summary>
+/// Extract: reads the picked tables of an API Data Source (a Google spreadsheet's or an Excel
+/// workbook's sheets, a Supabase project's tables), as <see cref="ExternalDatabaseNode"/> reads a
+/// database's.
+/// </summary>
+[NodeType("External API", Key = "ExternalApi", Category = "Extract", Kind = NodeKind.App,
+    Description = "Reads tables of an API Data Source (Google Sheets, Excel, Supabase): a work item per record, out of an output per model.")]
+[OutputsFrom(nameof(ExternalApiSettings.Models))]
+public sealed class ExternalApiNode(GearsDefinitions definitions, GearsModels models) : ExternalRecordsNode<ExternalApiSettings>(definitions, models)
+{
+}
+
+/// <summary>What <see cref="ExternalDatabaseNode"/> and <see cref="ExternalApiNode"/> do.</summary>
+public abstract class ExternalRecordsNode<TSettings>(GearsDefinitions definitions, GearsModels models) : Node<TSettings> where TSettings : ExternalRecordsSettings, new()
 {
     public override Task<NodeResult> RunAsync(NodeContext context)
     {

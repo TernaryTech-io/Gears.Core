@@ -21,7 +21,8 @@ namespace Gears.Querying;
 /// run in a read-only transaction. Writes come with the generated code, on read-write connections.</item>
 /// </list>
 /// </remarks>
-public sealed partial class DatabaseReads(ProjectWorkspace workspace, EnvironmentService environments, Connectors.DatabaseResolver resolver, QueryRunner runner)
+public sealed partial class DatabaseReads(ProjectWorkspace workspace, EnvironmentService environments, Connectors.DatabaseResolver resolver, QueryRunner runner,
+    Connectors.EnvironmentTables tables)
 {
     /// <summary>
     /// The data source named <paramref name="name"/> as <paramref name="environment"/> has it:
@@ -79,7 +80,7 @@ public sealed partial class DatabaseReads(ProjectWorkspace workspace, Environmen
         QueryModel query, CancellationToken token = default)
     {
         var (translated, model) = Translated(source, query);
-        return (translated, await runner.RunAsync(Database(source).Provider, await ConnectionStringAsync(project, environment, source, token), translated, token, model.StoredName));
+        return (translated, await RunAsync(project, environment, source, translated, model.StoredName, token));
     }
 
     /// <summary>
@@ -100,13 +101,26 @@ public sealed partial class DatabaseReads(ProjectWorkspace workspace, Environmen
         {
             throw new GearsException(GearsError.Validation, e.Message, e);
         }
-        return await runner.RunAsync(provider, await ConnectionStringAsync(project, environment, source, token), translated, token, from.StoredName);
+        return await RunAsync(project, environment, source, translated, from.StoredName, token);
+    }
+
+    /// <summary>Runs a translated query where the data source is: on its database, or over the tables its API gives.</summary>
+    private async Task<QueryResult> RunAsync(GearsProject project, EnvironmentSlug environment, DataSourceOptions source, TranslatedQuery query, string? container,
+        CancellationToken token)
+    {
+        var provider = Database(source).Provider;
+        var connection = await ConnectionStringAsync(project, environment, source, token);
+        return provider == DataSourceProvider.Api
+            ? await QueryRunner.RunTablesAsync(query, table => tables.ReadAsync(project, environment, connection, table, token))
+            : await runner.RunAsync(provider, connection, query, token, container);
     }
 
     /// <summary>Runs a query written in the database's language, read-only, on <paramref name="environment"/>'s database.</summary>
     /// <exception cref="GearsException">It would change data (forbidden), there's no connection string, or it failed.</exception>
     public async Task<QueryResult> RunRawAsync(GearsProject project, EnvironmentSlug environment, DataSourceOptions source, string text, CancellationToken token = default)
     {
+        if (Database(source).Provider == DataSourceProvider.Api)
+            throw new GearsException(GearsError.Validation, $"{source.Name} is an API, not a database: it has no query language of its own. Use the builder.");
         try
         {
             return await runner.RunRawAsync(Database(source).Provider, await ConnectionStringAsync(project, environment, source, token), text, allowWrites: false, token);

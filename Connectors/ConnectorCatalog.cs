@@ -34,8 +34,9 @@ public sealed record StorageKindInfo(string Kind, string Name, string? Descripti
 /// <param name="Credentials">The keys of the credential shapes it signs in with, separated by commas (most take one); null for none.</param>
 /// <param name="Settings">Its settings' form.</param>
 /// <param name="Connector">The connector it's from.</param>
+/// <param name="Api">Whether it's listed with the API Data Sources (<see cref="IDatabaseCapability.Api"/>).</param>
 public sealed record DatabaseKindInfo(string Kind, string Name, string? Description, DataSourceProvider Provider, string? Credentials,
-    IReadOnlyList<NodeSettingField> Settings, string? Connector);
+    IReadOnlyList<NodeSettingField> Settings, string? Connector, bool Api = false);
 
 /// <summary>A connector, as a Worker describes it and the catalog keeps it.</summary>
 /// <param name="Key">Its key.</param>
@@ -93,7 +94,7 @@ public static class ConnectorCatalog
 
     /// <summary>A database kind's record.</summary>
     public static DatabaseKindInfo Database(DatabaseKindDescriptor kind)
-        => new(kind.Kind, kind.Name, kind.Description, kind.Provider, kind.Credentials, kind.Settings, kind.Connector);
+        => new(kind.Kind, kind.Name, kind.Description, kind.Provider, kind.Credentials, kind.Settings, kind.Connector, kind.Capability.Api);
 
     /// <summary>A storage kind's record.</summary>
     public static StorageKindInfo Storage(StorageKindDescriptor kind)

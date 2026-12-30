@@ -547,6 +547,53 @@ public sealed partial class QueryRunner
         return new QueryResult(columns, rows, result.Total, null, result.Rows.Count > MaxRows, watch.ElapsedMilliseconds);
     }
 
+    /// <summary>
+    /// Runs a query on an API data source's tables (<see cref="QueryDialect.Memory"/>): each is read
+    /// whole, and the query runs over its rows here.
+    /// </summary>
+    /// <param name="query">The query.</param>
+    /// <param name="read">Reads a table, by its stored name.</param>
+    /// <exception cref="GearsException">A table couldn't be read.</exception>
+    public static async Task<QueryResult> RunTablesAsync(TranslatedQuery query, Func<string, Task<Data.Tables.TableData>> read)
+    {
+        var watch = Stopwatch.StartNew();
+        var spec = query.Joined ?? throw new InvalidOperationException("The query isn't one that reads tables.");
+        var records = new Dictionary<string, List<Func<string, object?>>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var table in spec.Reads)
+        {
+            // Cells hold what people typed: each is read as its property's type, or as empty.
+            var types = spec.Sources.First(s => string.Equals(s.Name, table.Source, StringComparison.OrdinalIgnoreCase)).Fields
+                .DistinctBy(f => f.StoredName, StringComparer.OrdinalIgnoreCase).ToDictionary(f => f.StoredName, f => ValueType(f.Type), StringComparer.OrdinalIgnoreCase);
+            records[table.Source] = [.. (await read(table.Collection)).Rows.Select(row => (Func<string, object?>)(name =>
+                name == Data.Tables.TableSchema.RowNumber ? row.Number : Data.Tables.TableValues.To(row[name], types.GetValueOrDefault(name, typeof(string)))))];
+        }
+        MemoryQueryResult result;
+        try
+        {
+            result = MemoryQuery.Run(spec.Query, spec.Sources, name => records.GetValueOrDefault(name) ?? []);
+        }
+        catch (QueryException e)
+        {
+            throw new GearsException(GearsError.Validation, e.Message, e);
+        }
+        var columns = result.Columns.Select(f => new QueryColumn(f.Name, f.Type)).ToList();
+        var rows = result.Rows.Take(MaxRows).Select(r => r.Select((v, i) => Display(v, columns[i].Type)).ToArray()).ToList();
+        return new QueryResult(columns, rows, result.Total, null, result.Rows.Count > MaxRows, watch.ElapsedMilliseconds);
+    }
+
+    private static Type ValueType(QueryFieldType type) => type switch
+    {
+        QueryFieldType.Integer => typeof(long),
+        QueryFieldType.Decimal => typeof(decimal),
+        QueryFieldType.Double => typeof(double),
+        QueryFieldType.Boolean => typeof(bool),
+        QueryFieldType.DateTime => typeof(DateTime),
+        QueryFieldType.Date => typeof(DateOnly),
+        QueryFieldType.Time => typeof(TimeOnly),
+        QueryFieldType.Guid => typeof(Guid),
+        _ => typeof(string)
+    };
+
     private static QueryResult RunLiteDbRaw(string connectionString, string text, bool allowWrites)
     {
         var watch = Stopwatch.StartNew();

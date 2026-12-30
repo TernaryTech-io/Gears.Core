@@ -22,6 +22,27 @@ public class TestShopSqliteDb(DatabaseSettings settings, DbContextOptions option
 public class TestShopSqliteProvider(ILogger<TestShopSqliteProvider> logger, SqliteDataSourceFactory factory)
     : SqliteProvider<TestShopSqliteDb, ITestShop>(logger, factory);
 
+/// <summary>A spreadsheet's rows, as an API data source's generated code has them.</summary>
+public interface ITestSheets : IRecord;
+
+public class TestSheetsDb(Gears.Data.Tables.ApiDataSourceOptions options, DatabaseSettings settings, ILogger logger)
+    : Gears.Data.Tables.ApiDataSource<TestSheetsDb, ITestSheets>(options, settings, logger);
+
+public class TestSheetsProvider(ILogger<TestSheetsProvider> logger, Gears.Data.Tables.ApiDataSourceFactory factory)
+    : Gears.Data.Tables.ApiDataProvider<TestSheetsDb, ITestSheets>(logger, factory);
+
+[DbTable("Leads")]
+public class TestLead : ExternalRecord, ITestSheets
+{
+    [DbColumn("$row"), DbKey(Generated = KeyGeneration.Database)]
+    public int RowNumber { get; set; }
+
+    [DbColumn("Full Name")]
+    public string? FullName { get; set; }
+
+    public decimal? Budget { get; set; }
+}
+
 public class TestCustomer : RecordBase, ITestShop
 {
     [Required, MaxLength(100)]
