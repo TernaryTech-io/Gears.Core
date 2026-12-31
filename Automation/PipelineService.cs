@@ -76,7 +76,7 @@ public sealed class WorkflowService(ProjectWorkspace workspace, BuildQueue queue
 
     /// <summary>
     /// The server runs workflows, so a node type that runs only in the Worker (Code) can't be in one.
-    /// A web hook that checks a secret but names none refuses every call.
+    /// A web hook's options that can't work (a secret it doesn't name, an address that isn't one) are said too.
     /// </summary>
     protected override Task<IReadOnlyList<PipelineIssue>> MoreIssuesAsync(GearsProject project, EnvironmentSlug environment, string? commit,
         PipelineDefinition pipeline, CancellationToken token)
@@ -84,22 +84,20 @@ public sealed class WorkflowService(ProjectWorkspace workspace, BuildQueue queue
             .Where(n => NodeHost.Standard.Find(n.Type) is { WorkerOnly: true })
             .Select(n => new PipelineIssue(IssueSeverity.Error, $"nodes[{n.Id}]",
                 $"{NodeHost.Standard.Find(n.Type)!.Name} runs only in pipelines, in the Worker: in a workflow, use Script.") { Code = "node-type" }),
-            .. pipeline.Nodes.Where(ChecksNoSecret).Select(n => new PipelineIssue(IssueSeverity.Warning, $"nodes[{n.Id}].settings.secret",
-                "Its Authentication needs a secret from the Vault: without one, every call is refused.") { Code = "setting" })]);
+            .. pipeline.Nodes.SelectMany(n => HookProblems(n).Select(p => new PipelineIssue(IssueSeverity.Warning, $"nodes[{n.Id}].settings.{p.Setting}", p.Problem) { Code = "setting" }))]);
 
-    private static bool ChecksNoSecret(NodeDefinition node)
+    private static IReadOnlyList<(string Setting, string Problem)> HookProblems(NodeDefinition node)
     {
         if (!string.Equals(node.Type, "WebHookTrigger", StringComparison.OrdinalIgnoreCase))
-            return false;
+            return [];
         try
         {
-            var settings = (WebHookSettings)NodeTypeRegistry.ReadSettings(NodeHost.Standard.Find(node.Type)!, node.Settings);
-            return settings.Check is HookCheck.Secret or HookCheck.Signature && string.IsNullOrWhiteSpace(settings.Secret);
+            return [.. HookOptions.Problems((WebHookSettings)NodeTypeRegistry.ReadSettings(NodeHost.Standard.Find(node.Type)!, node.Settings))];
         }
         catch (JsonException)
         {
             // Settings that don't read are reported on their own.
-            return false;
+            return [];
         }
     }
 }

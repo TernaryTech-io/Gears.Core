@@ -25,7 +25,7 @@ public sealed record PageActionRequest(string Kind, string Name, JsonArray? Rows
 
 /// <summary>
 /// What a page action started: a workflow's run with its result (a Respond node's body, its
-/// redirect as <c>{ "redirect": address }</c>, or the last step's first item), or a pipeline's run with an item per row.
+/// redirect as <c>{ "redirect": address }</c>, its file as <c>{ "file": … }</c>, or the last step's first item), or a pipeline's run with an item per row.
 /// </summary>
 public sealed record PageActionResult(string Kind, string? RunId, string Status, JsonNode? Result, string? Error, int Items);
 
@@ -380,9 +380,10 @@ public sealed class AutomationTriggers(PipelineService pipelines, WorkflowServic
         return item;
     }
 
-    /// <summary>What a page gets from a workflow: what a Respond node answers (a redirect's address, for the page to use as it likes), or the last step's first item.</summary>
+    /// <summary>What a page gets from a workflow: what a Respond node answers (a redirect's address or a file, for the page to use as it likes), or the last step's first item.</summary>
     private static JsonNode? ResultOf(WorkflowReply reply, WorkflowRunInfo run)
         => reply.Location is { } location ? new JsonObject { ["redirect"] = location }
+            : reply.File is { } file ? new JsonObject { ["file"] = file.Item.DeepClone() }
             : reply.Status is not null ? reply.Body?.DeepClone()
             : run.Trace?.LastOrDefault(s => s.Items.Count > 0)?.Items[0].State["values"]?.DeepClone();
 

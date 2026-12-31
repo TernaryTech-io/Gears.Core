@@ -80,11 +80,13 @@ public sealed class MoveNodeTests : IDisposable
         return pipeline;
     }
 
-    private async Task<IReadOnlyList<WorkItem>> RunAsync(PipelineDefinition pipeline, bool dryRun = false)
+    private async Task<IReadOnlyList<WorkItem>> RunAsync(PipelineDefinition pipeline, bool dryRun = false, JsonObject? values = null, WorkflowReply? reply = null)
     {
         var services = new ServiceCollection().AddSingleton<IGearsStorages>(_storages).AddSingleton(new NodeRunOptions { DryRun = dryRun });
+        if (reply is not null)
+            services.AddSingleton(reply);
         var runtime = new PipelineRuntime(new InMemoryWorkStore(), Types, [pipeline], services.BuildServiceProvider());
-        var run = await runtime.StartAsync(pipeline.Name, [new WorkSeed(WorkState.Of([]))]);
+        var run = await runtime.StartAsync(pipeline.Name, [new WorkSeed(WorkState.Of(values ?? []))]);
         var worker = runtime.Worker(new WorkerSettings { BatchSize = 50 });
         while (await worker.RunOnceAsync() > 0) { }
         return await runtime.Store.GetRunItemsAsync(run.Id);
@@ -212,5 +214,72 @@ public sealed class MoveNodeTests : IDisposable
         Assert.Equal("Not done: an Execute step changes nothing. A run moves report.txt to App files/In.", dry.Single(i => i.NodeId == "then").Message);
         Assert.Equal("Share", (await (await CatalogAsync()).GetFileAsync(report.Id, Token))!.Storage);
         Assert.Equal("0 files found.", Listed(await RunAsync(Pipeline(new JsonObject { ["storage"] = StorageDefinitions.AppFiles }))));
+    }
+
+    // ---- Get file, and a Respond node's file ----
+
+    /// <summary>Runs one node; its item goes to a Respond node, whose reply holds the item's values.</summary>
+    private async Task<(WorkItem Item, WorkflowReply Reply)> OneAsync(string type, JsonObject settings, JsonObject? values = null)
+    {
+        var reply = new WorkflowReply();
+        var pipeline = new PipelineDefinition { Name = "one", Nodes = [new NodeDefinition { Id = "one", Type = type, Settings = settings }, new NodeDefinition { Id = "reply", Type = "Respond" }],
+            Connections = [new NodeConnection { From = "one", Output = "Success", To = "reply" }] };
+        return ((await RunAsync(pipeline, values: values, reply: reply)).Single(i => i.NodeId == "one"), reply);
+    }
+
+    [Fact]
+    public async Task Get_file_finds_a_file_by_its_path_or_its_id()
+    {
+        var catalog = await CatalogAsync();
+        var invoices = await catalog.CreateFolderAsync(null, null, "Invoices", null, Token);
+        await UploadAsync("7.pdf", "at the top");
+        var seven = await UploadAsync("7.pdf", "seven", folder: invoices.Id);
+        var shared = await UploadAsync("Terms.txt", "terms", storage: "Share");
+
+        var (byPath, item) = await OneAsync("GetFile", new JsonObject { ["path"] = "/invoices/{{ query.number }}.PDF" }, new JsonObject { ["query"] = new JsonObject { ["number"] = "7" } });
+        Assert.Equal((WorkStatus.Done, "7.pdf found."), (byPath.Status, byPath.Message));
+        var file = item.Body!["file"]!;
+        Assert.Equal((seven.Id.ToString(), "/Invoices"), ((string?)file["id"], (string?)file["folder"]));
+        // What the item had stays.
+        Assert.Equal("7", (string?)item.Body["query"]!["number"]);
+
+        (_, item) = await OneAsync("GetFile", new JsonObject { ["by"] = "id", ["id"] = "{{ wanted }}" }, new JsonObject { ["wanted"] = shared.Id.ToString() });
+        Assert.Equal("Terms.txt", (string?)item.Body!["file"]!["name"]);
+        (_, item) = await OneAsync("GetFile", new JsonObject { ["storage"] = "Share", ["path"] = "Terms.txt" });
+        Assert.Equal(shared.Id.ToString(), (string?)item.Body!["file"]!["id"]);
+
+        await catalog.DeleteAsync(seven.Id, null, Token);
+        foreach (var (settings, problem) in new[]
+        {
+            (new JsonObject { ["path"] = "/Invoices/7.pdf" }, "There's no file /Invoices/7.pdf in App files."),
+            (new JsonObject { ["path"] = "/Nowhere/7.pdf" }, "There's no folder Nowhere in App files."),
+            (new JsonObject { ["by"] = "id", ["id"] = seven.Id.ToString() }, $"There's no file {seven.Id} in this environment."),
+            (new JsonObject { ["by"] = "id", ["id"] = "seven" }, "seven isn't a file's id."),
+            (new JsonObject { ["path"] = "{{ missing }}" }, "There's no path to find the file by.")
+        })
+        {
+            var (failed, _) = await OneAsync("GetFile", settings);
+            Assert.Equal((WorkStatus.Failed, problem), (failed.Status, failed.Message));
+        }
+    }
+
+    [Fact]
+    public async Task Respond_answers_with_a_file_by_its_own_type_and_name_or_those_given()
+    {
+        var pdf = await UploadAsync("lease.pdf", "the lease");
+        JsonObject Values() => new() { ["file"] = new JsonObject { ["id"] = pdf.Id.ToString() }, ["number"] = 7 };
+
+        var (_, reply) = await OneAsync("Respond", new JsonObject { ["respondsWith"] = "file" }, Values());
+        Assert.Equal((200, pdf.Id.ToString(), "lease.pdf", "application/pdf", false), (reply.Status, reply.File!.Id, reply.File.Name, reply.File.Type, reply.File.Shown));
+        Assert.Null(reply.Body);
+        (_, reply) = await OneAsync("Respond", new JsonObject { ["respondsWith"] = "file", ["fileName"] = "../lease-{{ number }}.pdf", ["fileShown"] = true, ["status"] = 201 }, Values());
+        Assert.Equal((201, "lease-7.pdf", true), (reply.Status, reply.File!.Name, reply.File.Shown));
+
+        // One that's gone, and none: the step fails, and the call isn't answered by it.
+        await (await CatalogAsync()).DeleteAsync(pdf.Id, null, Token);
+        (var item, reply) = await OneAsync("Respond", new JsonObject { ["respondsWith"] = "file" }, Values());
+        Assert.Equal((WorkStatus.Failed, null), (item.Status, reply.Status));
+        (item, reply) = await OneAsync("Respond", new JsonObject { ["respondsWith"] = "file" });
+        Assert.Equal((WorkStatus.Failed, null), (item.Status, reply.Status));
     }
 }

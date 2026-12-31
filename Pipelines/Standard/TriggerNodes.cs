@@ -94,9 +94,29 @@ public enum HookReply
     RespondNode
 }
 
+/// <summary>The status a web hook answers with, when no Respond node does.</summary>
+public enum HookStatus
+{
+    /// <summary>200; 202 at once; 204 when it's done and has no body.</summary>
+    Default = 0,
+    [Display(Name = "200 OK")] Ok = 200,
+    [Display(Name = "201 Created")] Created = 201,
+    [Display(Name = "202 Accepted")] Accepted = 202,
+    [Display(Name = "204 No Content")] NoContent = 204,
+    [Display(Name = "400 Bad Request")] BadRequest = 400,
+    [Display(Name = "401 Unauthorized")] Unauthorized = 401,
+    [Display(Name = "403 Forbidden")] Forbidden = 403,
+    [Display(Name = "404 Not Found")] NotFound = 404,
+    [Display(Name = "409 Conflict")] Conflict = 409,
+    [Display(Name = "422 Unprocessable Content")] Unprocessable = 422,
+    [Display(Name = "500 Internal Server Error")] ServerError = 500
+}
+
 /// <summary>The Web hook trigger's settings.</summary>
 public sealed class WebHookSettings
 {
+    private const string Options = "Options";
+
     [Required]
     [Display(Name = "Path", Description = "Its address is /hooks/{environment}/{app}/{path}: orders, or github/push.")]
     public string? Path { get; set; }
@@ -125,6 +145,44 @@ public sealed class WebHookSettings
 
     [Display(Name = "Reply", Description = "When the caller is answered, and with what.")]
     public HookReply Reply { get; set; } = HookReply.WhenDone;
+
+    [ShownWhen(nameof(Reply), HookReply.WhenDone, HookReply.AtOnce)]
+    [Display(Name = "Response code", GroupName = Options, Description = "The status a call that went well gets. Default is 200, 202 when it's answered at once, or 204 when it's done and has no body.")]
+    public HookStatus ResponseCode { get; set; } = HookStatus.Default;
+
+    [ShownWhen(nameof(Reply), HookReply.WhenDone, HookReply.AtOnce)]
+    [Display(Name = "No response body", GroupName = Options, Description = "Answers with the status alone.")]
+    public bool NoBody { get; set; }
+
+    [Picks(SettingPicks.Template, Fixed = nameof(ResponseDataFixed), Long = true), ShownWhen(nameof(NoBody), false), ShownWhen(nameof(Reply), HookReply.WhenDone, HookReply.AtOnce)]
+    [Display(Name = "Response data", GroupName = Options, Description = "What to answer with: JSON, or plain text when it isn't JSON. {{ }} reads the last step's first item when it's done, and the call ({{ body.name }}) at once. When it's empty: that item, or { \"accepted\": true } at once.")]
+    public string? ResponseData { get; set; }
+
+    [Display(Name = "Response data is fixed", GroupName = Options, Description = "Sends the response data as it's typed: {{ }} isn't worked out.")]
+    public bool ResponseDataFixed { get; set; }
+
+    [ShownWhen(nameof(Reply), HookReply.WhenDone), ShownWhen(nameof(NoBody), false)]
+    [Display(Name = "Response data field name", GroupName = Options, Description = "Answers with one value of the last step's first item, rather than all of it: total, or order.id. Not used with Response data.")]
+    public string? ResponseField { get; set; }
+
+    [Picks(SettingPicks.Pairs)]
+    [Display(Name = "Response headers", GroupName = Options, Description = "Headers added to the answer, each value with {{ }} worked out on the call ({{ headers['x-request-id'] }}).")]
+    public List<NamedValue> ResponseHeaders { get; set; } = [];
+
+    [Display(Name = "Allowed origins", GroupName = Options, Description = "The websites whose pages may call it from a browser, separated by commas: https://shop.example.com, or * for any. A page from another site gets 403. When it's empty, no other site's page can read the answer.")]
+    public string? AllowedOrigins { get; set; }
+
+    [Display(Name = "IP allow list", GroupName = Options, Description = "The only addresses that may call it, separated by commas, with ranges: 203.0.113.7, 10.0.0.0/8. Any other gets 403. Behind a proxy, the server must trust it (Gears:TrustedProxies) to see the caller's address.")]
+    public string? AllowedIps { get; set; }
+
+    [Display(Name = "Ignore bots", GroupName = Options, Description = "Refuses crawlers and link previews (search engines, chat apps showing a link) with 403, by the name they give.")]
+    public bool IgnoreBots { get; set; }
+
+    [Display(Name = "Raw body", GroupName = Options, Description = "Keeps the call's body as the text it came as, rather than reading its JSON.")]
+    public bool RawBody { get; set; }
+
+    [Display(Name = "Field name for binary data", GroupName = Options, Description = "Takes files, up to 25 MB a call, and names the value each goes in (file, which the file nodes read). A file is kept in App files and its value is what List files gives; a form's other fields are the body. When it's empty, files aren't kept.")]
+    public string? FileField { get; set; }
 }
 
 /// <summary>
@@ -157,13 +215,17 @@ public sealed class WorkflowReply
     /// <summary>For a redirect: the address the caller is sent to.</summary>
     public string? Location { get; private set; }
 
+    /// <summary>For a file: which one, from File Storage.</summary>
+    public ReplyFile? File { get; private set; }
+
     /// <summary>Sets the reply, unless one was set already; returns whether this one was.</summary>
     public bool TrySet(int status, JsonNode? body, string? contentType) => TrySet(status, body, contentType, asText: false);
 
     /// <summary>Sets the reply, unless one was set already; returns whether this one was.</summary>
     /// <param name="asText">Send text as it is (<see cref="AsText"/>).</param>
     /// <param name="location">Where to send the caller (<see cref="Location"/>).</param>
-    public bool TrySet(int status, JsonNode? body, string? contentType, bool asText, string? location = null)
+    /// <param name="file">The file to send (<see cref="File"/>).</param>
+    public bool TrySet(int status, JsonNode? body, string? contentType, bool asText, string? location = null, ReplyFile? file = null)
     {
         lock (_lock)
         {
@@ -173,10 +235,58 @@ public sealed class WorkflowReply
             Body = body;
             AsText = asText;
             Location = location;
+            File = file;
             if (!string.IsNullOrWhiteSpace(contentType))
                 ContentType = contentType;
             return true;
         }
+    }
+}
+
+/// <summary>A file of the environment's File Storage a workflow answers with.</summary>
+/// <param name="Id">Its id in the catalog.</param>
+/// <param name="Name">The name the caller gets it by.</param>
+/// <param name="Type">Its MIME type.</param>
+/// <param name="Shown">Whether a browser shows it in place; it's downloaded otherwise.</param>
+/// <param name="Item">The file as an item's <c>file</c>, for a page action.</param>
+public sealed record ReplyFile(string Id, string Name, string Type, bool Shown, JsonObject Item);
+
+/// <summary>What the text of an answer (a Respond node's body, a web hook's Response data) is: JSON, or text.</summary>
+internal static class ReplyText
+{
+    /// <summary>Whether text is written as JSON's list or object (<c>{{</c> starts an expression).</summary>
+    public static bool LooksLikeJson(string text) => text.AsSpan().TrimStart() is ['{', not '{', ..] or ['[', ..];
+
+    public static bool Parsed(string text, out JsonNode? json)
+    {
+        try
+        {
+            json = JsonNode.Parse(text);
+            return true;
+        }
+        catch (JsonException)
+        {
+            json = null;
+            return false;
+        }
+    }
+
+    /// <summary>The answer a text gives: JSON when it is, with the values in it written so it still reads; plain text otherwise.</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="asTyped">It's Fixed: its <c>{{ }}</c> isn't worked out.</param>
+    /// <param name="names">The values it reads.</param>
+    /// <exception cref="ExpressionException">An expression in it doesn't read.</exception>
+    public static (JsonNode? Body, bool Json) Read(string text, bool asTyped, Func<string, object?> names)
+    {
+        if (asTyped || !Expressions.Expressions.Has(text))
+            return Parsed(text, out var typed) ? (typed, true) : (JsonValue.Create(text), false);
+        if (Expressions.Expressions.IsOne(text))
+        {
+            var value = Expressions.Expressions.Evaluate(text, names);
+            return (Expressions.Expressions.ToJson(value), value is not string);
+        }
+        return LooksLikeJson(text) && Parsed(Expressions.Expressions.RenderJson(text, names), out var json) ? (json, true)
+            : (JsonValue.Create(Expressions.Expressions.Render(text, names)), false);
     }
 }
 
@@ -187,6 +297,9 @@ public enum RespondWith
     Json,
     /// <summary>Text as it's written: plain, HTML, XML.</summary>
     Text,
+    /// <summary>A file of File Storage, with its own type.</summary>
+    [Display(Name = "Binary file")]
+    File,
     /// <summary>A status alone.</summary>
     NoData,
     /// <summary>Another address for the caller to go to.</summary>
@@ -199,7 +312,7 @@ public sealed class RespondSettings
     [Display(Name = "Responds with", Description = "JSON when it isn't set.")]
     public RespondWith? RespondsWith { get; set; }
 
-    [ShownWhen(nameof(RespondsWith), RespondWith.Json, RespondWith.Text, RespondWith.NoData)]
+    [ShownWhen(nameof(RespondsWith), RespondWith.Json, RespondWith.Text, RespondWith.File, RespondWith.NoData)]
     [Display(Name = "Status", Description = "The HTTP status: 200, 201, 400… When it's empty: 200, or 204 for No data.")]
     public int? Status { get; set; }
 
@@ -213,6 +326,18 @@ public sealed class RespondSettings
 
     [Display(Name = "Body is fixed", Description = "Sends the body as it's typed: {{ }} isn't worked out.")]
     public bool BodyFixed { get; set; }
+
+    [ShownWhen(nameof(RespondsWith), RespondWith.File)]
+    [Display(Name = "File", Description = OrganizeItems.FileHelp + " Get file finds one.")]
+    public string? File { get; set; }
+
+    [Picks(SettingPicks.Template), ShownWhen(nameof(RespondsWith), RespondWith.File)]
+    [Display(Name = "File name", Description = "The name the caller gets it by, text or {{ }}; the file's own when it's empty.")]
+    public string? FileName { get; set; }
+
+    [ShownWhen(nameof(RespondsWith), RespondWith.File)]
+    [Display(Name = "Show in the browser", Description = "A browser shows it (a PDF, an image) rather than downloading it.")]
+    public bool FileShown { get; set; }
 
     [Picks(SettingPicks.Template), ShownWhen(nameof(RespondsWith), RespondWith.Redirect)]
     [Display(Name = "Address", Description = "Where the caller goes: https://…, or a path here (/…), with {{ }} for the item's values.")]
@@ -230,19 +355,19 @@ public sealed class RespondSettings
 
 /// <summary>
 /// Core: answers the call that started the workflow (a web hook set to reply from a Respond node):
-/// JSON or text worked out from the item, a status alone, or a redirect. Only the first one reached
+/// JSON or text worked out from the item, a file, a status alone, or a redirect. Only the first one reached
 /// answers; the item goes on either way. In a run nothing called, it does nothing.
 /// </summary>
 [NodeType("Respond", Key = "Respond", Category = "Core", Kind = NodeKind.Core, Usage = NodeUsage.Workflow,
-    Description = "Answers the web hook call that started the workflow: with JSON or text from the item, a status alone, or a redirect.")]
-public sealed class RespondNode(WorkflowReply? reply = null) : Node<RespondSettings>
+    Description = "Answers the web hook call that started the workflow: with JSON or text from the item, a file, a status alone, or a redirect.")]
+public sealed class RespondNode(WorkflowReply? reply = null, IGearsStorages? storages = null) : Node<RespondSettings>
 {
     private static readonly HashSet<int> RedirectCodes = [301, 302, 303, 307, 308];
 
-    public override Task<NodeResult> RunAsync(NodeContext context)
+    public override async Task<NodeResult> RunAsync(NodeContext context)
     {
         if (reply is null)
-            return Task.FromResult(Success("Nothing called this run, so there's nothing to answer."));
+            return Success("Nothing called this run, so there's nothing to answer.");
         List<string> notes = [];
         List<string> missing = [];
         bool set;
@@ -252,24 +377,31 @@ public sealed class RespondNode(WorkflowReply? reply = null) : Node<RespondSetti
             if (Settings.Kind == RespondWith.Redirect)
             {
                 if (!RedirectCodes.Contains(Settings.RedirectCode))
-                    return Task.FromResult(Failure($"{Settings.RedirectCode} isn't a redirect's code: use {string.Join(", ", RedirectCodes)}."));
+                    return Failure($"{Settings.RedirectCode} isn't a redirect's code: use {string.Join(", ", RedirectCodes)}.");
                 if (Address(names) is not { } address)
-                    return Task.FromResult(Failure("The redirect's address isn't https://… or a path here (/…)."));
+                    return Failure("The redirect's address isn't https://… or a path here (/…).");
                 set = reply.TrySet(Settings.RedirectCode, null, null, false, address);
             }
             else
             {
                 var status = Settings.Status ?? (Settings.Kind == RespondWith.NoData ? 204 : 200);
                 if (status is < 200 or > 599)
-                    return Task.FromResult(Failure($"{status} isn't a status to answer with: use 200 to 599."));
+                    return Failure($"{status} isn't a status to answer with: use 200 to 599.");
                 if (Settings.Kind == RespondWith.NoData)
                     set = reply.TrySet(status, null, null);
                 else if (Settings.Kind == RespondWith.Text)
                 {
                     var type = string.IsNullOrWhiteSpace(Settings.ContentType) ? "text/plain" : Settings.ContentType.Trim();
                     if (!System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(type, out _))
-                        return Task.FromResult(Failure($"{type} isn't a content type: text/plain, text/html, application/xml…"));
+                        return Failure($"{type} isn't a content type: text/plain, text/html, application/xml…");
                     set = reply.TrySet(status, Text(context.State, names), type, asText: true);
+                }
+                else if (Settings.Kind == RespondWith.File)
+                {
+                    var (file, problem) = await FileAsync(context, names);
+                    if (file is null)
+                        return Failure(problem!);
+                    set = reply.TrySet(status, null, null, false, file: file);
                 }
                 else
                     set = reply.TrySet(status, Json(context.State, names, notes), RespondSettings.IsJson(Settings.ContentType) ? Settings.ContentType!.Trim() : null);
@@ -277,12 +409,25 @@ public sealed class RespondNode(WorkflowReply? reply = null) : Node<RespondSetti
         }
         catch (ExpressionException e)
         {
-            return Task.FromResult(Failure($"The {(Settings.Kind == RespondWith.Redirect ? "address" : "body")} doesn't read: {e.Message}"));
+            return Failure($"The {(Settings.Kind == RespondWith.Redirect ? "address" : Settings.Kind == RespondWith.File ? "file name" : "body")} doesn't read: {e.Message}");
         }
         if (missing.Count > 0)
             notes.Add(Missing(missing, context.State));
-        return Task.FromResult(!set ? Success("The call was answered already, by a Respond node before this one.")
-            : Success(notes.Count == 0 ? null : string.Join(" ", notes)));
+        return !set ? Success("The call was answered already, by a Respond node before this one.")
+            : Success(notes.Count == 0 ? null : string.Join(" ", notes));
+    }
+
+    /// <summary>The file to answer with; or why there's none.</summary>
+    private async Task<(ReplyFile? File, string? Problem)> FileAsync(NodeContext context, Func<string, object?> names)
+    {
+        var (catalog, key, file, problem) = await OrganizeItems.OpenAsync(storages, Settings.File, context);
+        if (catalog is null)
+            return (null, problem);
+        if (file!.IsDeleted)
+            return (null, $"{file.FileName} was deleted.");
+        var name = Path.GetFileName(Expressions.Expressions.Render(Settings.FileName, names).Trim());
+        return (new ReplyFile(key!.ToString(), name.Length > 0 ? name : file.FileName, string.IsNullOrWhiteSpace(file.MimeType) ? "application/octet-stream" : file.MimeType,
+            Settings.FileShown, FileItems.Write(file, await FileItems.PathOfAsync(catalog, file.ParentFolderId, context.Cancellation))), null);
     }
 
     /// <summary>The text to answer with; the item's values as JSON when there's no body.</summary>
@@ -301,35 +446,19 @@ public sealed class RespondNode(WorkflowReply? reply = null) : Node<RespondSetti
             return state.Values.DeepClone();
         var body = Settings.Body;
         if (Settings.BodyFixed || !Expressions.Expressions.Has(body))
-            return Parsed(body, out var fixedJson) ? fixedJson : AsText(body, body, notes);
+            return ReplyText.Parsed(body, out var fixedJson) ? fixedJson : AsText(body, body, notes);
         if (Expressions.Expressions.IsOne(body))
             return Expressions.Expressions.ToJson(Expressions.Expressions.Evaluate(body, names));
         // Only a list or an object: values that happen to read as a number or true (an order's 00 and 12) stay text.
-        return LooksLikeJson(body) && Parsed(Expressions.Expressions.RenderJson(body, names), out var json) ? json
+        return ReplyText.LooksLikeJson(body) && ReplyText.Parsed(Expressions.Expressions.RenderJson(body, names), out var json) ? json
             : AsText(body, Expressions.Expressions.Render(body, names), notes);
     }
 
     private static JsonValue AsText(string body, string text, List<string> notes)
     {
-        if (LooksLikeJson(body))
+        if (ReplyText.LooksLikeJson(body))
             notes.Add("The body isn't JSON, so it's sent as a text in quotes.");
         return JsonValue.Create(text);
-    }
-
-    private static bool LooksLikeJson(string text) => text.AsSpan().TrimStart() is ['{', not '{', ..] or ['['  , ..];
-
-    private static bool Parsed(string text, out JsonNode? json)
-    {
-        try
-        {
-            json = JsonNode.Parse(text);
-            return true;
-        }
-        catch (JsonException)
-        {
-            json = null;
-            return false;
-        }
     }
 
     /// <summary>The redirect's address, ready for its header: a web address, or a path on this server (not <c>//another.host</c>); null when it's neither.</summary>
