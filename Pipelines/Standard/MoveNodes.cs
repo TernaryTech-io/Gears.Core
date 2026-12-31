@@ -106,6 +106,23 @@ public static class FileItems
         return names;
     }
 
+    /// <summary>A file by its name (case aside) in a folder of a storage (null for its top); the newest, where a folder may hold several of one name (App files). Null when there's none.</summary>
+    internal static async Task<FileRecord?> FileAsync(IFileCatalog catalog, string storage, Key? folder, string name, CancellationToken token)
+    {
+        FileRecord? found = null;
+        string? cursor = null;
+        do
+        {
+            var page = await catalog.ListAsync(storage, folder, false, cursor, IStorageProvider.MaxPageSize, token);
+            foreach (var item in page.Items)
+                if (item.File is { } file && string.Equals(file.FileName, name, StringComparison.OrdinalIgnoreCase) && (found is null || Utc(file.UploadedAt) > Utc(found.UploadedAt)))
+                    found = file;
+            cursor = page.Cursor;
+        }
+        while (cursor != null);
+        return found;
+    }
+
     /// <summary>A folder path's parts: <c>/Invoices/2026/</c> is Invoices and 2026; none for the top.</summary>
     public static string[] Parts(string? path)
         => (path ?? "").Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -338,6 +355,91 @@ public sealed class ListFilesNode(IGearsStorages? storages = null) : Node<ListFi
         }
         context.State.Set("listed", new JsonObject { ["files"] = sent, ["more"] = more });
         return Success(more ? $"{sent:N0} files sent on; there are more (Most files is {limit:N0})." : $"{sent:N0} file{(sent == 1 ? "" : "s")} found.");
+    }
+}
+
+/// <summary>How Get file finds its file.</summary>
+public enum GetFileBy
+{
+    /// <summary>By its storage and its path there.</summary>
+    [Display(Name = "Storage and path")]
+    Path,
+    /// <summary>By its id in the catalog.</summary>
+    Id
+}
+
+/// <summary>The Get file node's settings.</summary>
+public sealed class GetFileSettings
+{
+    [Display(Name = "Find by", Description = "Where the file is, or its id.")]
+    public GetFileBy By { get; set; } = GetFileBy.Path;
+
+    [Picks(SettingPicks.Storage), ShownWhen(nameof(By), GetFileBy.Path)]
+    [Display(Name = "Storage", Description = "The storage it's in; App files when it's empty.")]
+    public string? Storage { get; set; }
+
+    [Picks(SettingPicks.Template), ShownWhen(nameof(By), GetFileBy.Path)]
+    [Display(Name = "Path", Description = "Its folder and name, from the storage's top, text or {{ }}: /Invoices/{{ query.number }}.pdf.")]
+    public string? Path { get; set; }
+
+    [Picks(SettingPicks.Template), ShownWhen(nameof(By), GetFileBy.Id)]
+    [Display(Name = "Id", Description = "The file's id: {{ query.file }}, or a value the item has. Whoever gives the id gets the file, whatever its category.")]
+    public string? Id { get; set; }
+}
+
+/// <summary>
+/// Storage: finds one file in the catalog, by its storage and path or by its id, and puts it in the
+/// item as <c>file</c> (as List files does), for the file nodes and a Respond node. Not its
+/// content. A file that isn't there, or was deleted, leaves by Failure.
+/// </summary>
+[NodeType("Get file", Key = "GetFile", Category = "Storage", Kind = NodeKind.Core,
+    Description = "Finds one file by its storage and path, or its id, for the steps after it (a Respond node sends it).")]
+public sealed class GetFileNode(IGearsStorages? storages = null) : Node<GetFileSettings>
+{
+    public override async Task<NodeResult> RunAsync(NodeContext context)
+    {
+        string? wanted;
+        try
+        {
+            wanted = FileItems.Text(Settings.By == GetFileBy.Id ? Settings.Id : Settings.Path, context);
+        }
+        catch (ExpressionException e)
+        {
+            return Failure($"The {(Settings.By == GetFileBy.Id ? "id" : "path")} doesn't read: {e.Message}");
+        }
+        if (wanted is null)
+            return Failure(Settings.By == GetFileBy.Id ? "There's no id to find the file by." : "There's no path to find the file by.");
+        var storage = FileItems.CatalogName(Settings.Storage);
+        var (opened, problem) = await StorageItems.OpenAsync(storages, Settings.By == GetFileBy.Path && storage.Length > 0 ? storage : null, context);
+        if (opened is null)
+            return Failure(problem!);
+        var catalog = opened.Catalog;
+        try
+        {
+            FileRecord? file;
+            if (Settings.By == GetFileBy.Id)
+            {
+                if (!Key.TryParse(wanted, out var key))
+                    return Failure($"{wanted} isn't a file's id.");
+                file = await catalog.GetFileAsync(key, context.Cancellation);
+            }
+            else
+            {
+                var parts = FileItems.Parts(wanted);
+                if (parts.Length == 0)
+                    return Failure("The path has no file name.");
+                var folder = await FileItems.FolderAsync(catalog, storage, string.Join('/', parts[..^1]), false, null, context.Cancellation);
+                file = await FileItems.FileAsync(catalog, storage, folder?.Id, parts[^1], context.Cancellation);
+            }
+            if (file is null || file.IsDeleted)
+                return Failure(Settings.By == GetFileBy.Id ? $"There's no file {wanted} in this environment." : $"There's no file {wanted} in {FileItems.ShownName(storage)}.");
+            FileItems.Update(context, file, await FileItems.PathOfAsync(catalog, file.ParentFolderId, context.Cancellation));
+            return Success($"{file.FileName} found.");
+        }
+        catch (Exception e) when (e is GearsException or FileStorageException or FileRuleException)
+        {
+            return Failure(e.Message);
+        }
     }
 }
 

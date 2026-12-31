@@ -125,6 +125,7 @@ public static class GearsServiceCollectionExtensions
         services.AddHttpClient(Pipelines.Standard.HttpRequestNode.ClientName, client => client.Timeout = Timeout.InfiniteTimeSpan);
         services.TryAddSingleton<Automation.WorkflowService>();
         services.TryAddSingleton<Automation.WorkflowRunner>();
+        services.TryAddSingleton<Automation.HookListeners>();
         services.TryAddSingleton<Automation.WebHooks>();
         services.TryAddSingleton<Automation.AutomationEvents>();
         services.TryAddSingleton<Automation.FileEventOutbox>();

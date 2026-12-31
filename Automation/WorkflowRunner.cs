@@ -89,6 +89,10 @@ public sealed class WorkflowRunner(NodeHost host, IDataSourceProvider<IGearsReco
         }
     }
 
+    /// <summary>Checks that <paramref name="workflow"/> can run in <paramref name="environment"/>, without running it.</summary>
+    /// <exception cref="GearsException">It can't (a problem, no trigger, a loop).</exception>
+    public void Check(GearsProject project, EnvironmentSlug environment, PipelineDefinition workflow) => Order(workflow, host.Types(project, environment));
+
     private async Task<WorkflowRunInfo> RunCoreAsync(GearsProject project, EnvironmentSlug environment, GearsUser? user, PipelineDefinition workflow,
         IReadOnlyList<NodeDefinition> order, JsonObject values, string trigger, string? startAt, Pipelines.Standard.WorkflowReply? reply, CancellationToken token)
     {

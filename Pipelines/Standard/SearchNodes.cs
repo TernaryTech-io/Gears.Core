@@ -77,7 +77,7 @@ public sealed class SearchChangesSettings
 /// environment's Worker only when the search change queue has changes or the catalog has new
 /// events, and the last run is done.
 /// </summary>
-[NodeType("Search changes", Key = "SearchChangesTrigger", Category = "Triggers", Kind = NodeKind.Trigger, WorkerOnly = true,
+[NodeType("Search changes", Key = "SearchChangesTrigger", Category = "Triggers", Kind = NodeKind.Trigger, Usage = NodeUsage.Pipeline,
     Description = "Starts a run of the search pipeline when records or files changed: the server looks every so many seconds.")]
 public sealed class SearchChangesTriggerNode : Node<SearchChangesSettings>
 {
@@ -112,7 +112,7 @@ public sealed class TakeSearchChangesSettings
 /// leaves as an item of its own, records by Records and files by Files. What it takes leaves the
 /// queue: the work store keeps the items, and what can't be indexed is queued again.
 /// </summary>
-[NodeType("Take search changes", Key = "TakeSearchChanges", Category = "Search", Kind = NodeKind.Core, WorkerOnly = true,
+[NodeType("Take search changes", Key = "TakeSearchChanges", Category = "Search", Kind = NodeKind.Core, Usage = NodeUsage.Pipeline,
     Description = "Takes the records and files that changed since the last run, or every one for a rebuild: an item each.")]
 [Outputs(SearchItems.RecordsOutput, SearchItems.FilesOutput)]
 public sealed class TakeSearchChangesNode(ISearchQueue? queue = null, GearsModels? models = null, GearsDefinitions? definitions = null,
@@ -267,7 +267,7 @@ public sealed class ReadRecordsForSearchSettings
 /// and its searchable text, as the search settings say. One that's gone, deleted, of a model left
 /// out of search or not among the node's models is to be taken out of the index instead.
 /// </summary>
-[NodeType("Read records for search", Key = "ReadRecordsForSearch", Category = "Search", Kind = NodeKind.Core, WorkerOnly = true,
+[NodeType("Read records for search", Key = "ReadRecordsForSearch", Category = "Search", Kind = NodeKind.Core, Usage = NodeUsage.Pipeline,
     Description = "Turns each changed record into its search document (its values, title and text) and passes it on to Index for search. "
         + "A record that's deleted, or of a model that isn't searched, is passed on to be taken out of the index.")]
 public sealed class ReadRecordsForSearchNode(GearsModels? models = null, GearsDefinitions? definitions = null) : Node<ReadRecordsForSearchSettings>
@@ -316,7 +316,7 @@ public sealed class ReadFilesForSearchSettings
 /// tags, metadata, and the records it's linked to with their titles. One that's purged, deleted,
 /// Missing, or not among the node's file types or storages is to be taken out of the index instead.
 /// </summary>
-[NodeType("Read files for search", Key = "ReadFilesForSearch", Category = "Search", Kind = NodeKind.Core, WorkerOnly = true,
+[NodeType("Read files for search", Key = "ReadFilesForSearch", Category = "Search", Kind = NodeKind.Core, Usage = NodeUsage.Pipeline,
     Description = "Turns each changed file into its search document (its name, path, type, tags, metadata and linked records) and passes it on to Index for search. "
         + "A file that's deleted, missing, or not among the file types and storages ticked is passed on to be taken out of the index.")]
 public sealed class ReadFilesForSearchNode(FileStoreFiles? files = null, GearsModels? models = null, GearsDefinitions? definitions = null) : Node<ReadFilesForSearchSettings>
@@ -392,7 +392,7 @@ public sealed class IndexForSearchSettings
 /// meanwhile a change run writes to both. A document the engine refuses fails its item, and so does
 /// every item when the engine can't be reached; each is queued again, to be tried after a wait.
 /// </summary>
-[NodeType("Index for search", Key = "IndexForSearch", Category = "Search", Kind = NodeKind.Core, WorkerOnly = true, Gather = NodeGather.Batch,
+[NodeType("Index for search", Key = "IndexForSearch", Category = "Search", Kind = NodeKind.Core, Usage = NodeUsage.Pipeline, Gather = NodeGather.Batch,
     Description = "Writes the records and files read to the search engine, a batch at a time.")]
 public sealed class IndexForSearchNode(ConnectorRegistry? registry = null, ISearchQueue? queue = null, GearsModels? models = null,
     GearsDefinitions? definitions = null, IConfiguration? configuration = null, NodeRunOptions? options = null, TimeProvider? clock = null)
@@ -562,7 +562,7 @@ public sealed class IndexForSearchNode(ConnectorRegistry? registry = null, ISear
 /// (Search-Plan SR3). Changes from then on go to the new index alone. A change run's items go on
 /// as they came.
 /// </summary>
-[NodeType("Finish rebuild", Key = "FinishSearchRebuild", Category = "Search", Kind = NodeKind.Core, WorkerOnly = true, Gather = NodeGather.Run,
+[NodeType("Finish rebuild", Key = "FinishSearchRebuild", Category = "Search", Kind = NodeKind.Core, Usage = NodeUsage.Pipeline, Gather = NodeGather.Run,
     Description = "After a rebuild's last write, switches the search indexes to the ones it built, and removes the old ones.")]
 public sealed class FinishSearchRebuildNode(ConnectorRegistry? registry = null, ISearchQueue? queue = null, NodeRunOptions? options = null) : SetNode<NoSettings>
 {

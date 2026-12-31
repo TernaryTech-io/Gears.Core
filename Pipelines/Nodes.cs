@@ -41,16 +41,35 @@ public sealed class NodeTypeAttribute(string name) : Attribute
     public NodeGather Gather { get; set; } = NodeGather.Item;
 
     /// <summary>
-    /// It runs only in the Worker (the Code node, whose C# is built into it): not in workflows on
-    /// the server, and not with Execute step.
+    /// Where it's of use: in pipelines, in workflows, or in both. The canvas offers it only there.
+    /// One for pipelines only runs in the Worker, so not with Execute step either.
     /// </summary>
-    public bool WorkerOnly { get; set; }
+    public NodeUsage Usage { get; set; } = NodeUsage.Any;
+
+    /// <summary>It runs only in the Worker: <see cref="Usage"/> says so now.</summary>
+    [Obsolete("Use Usage = NodeUsage.Pipeline.")]
+    public bool WorkerOnly
+    {
+        get => Usage == NodeUsage.Pipeline;
+        set => Usage = value ? NodeUsage.Pipeline : NodeUsage.Any;
+    }
 
     /// <summary>
     /// For a trigger: an example of the item it starts a run with, as a JSON object, which the
     /// node's window shows (its fields) and fills Starting values with, to test the steps after it.
     /// </summary>
     public string? Sends { get; set; }
+}
+
+/// <summary>Where a node type is of use (<see cref="NodeTypeAttribute.Usage"/>).</summary>
+public enum NodeUsage
+{
+    /// <summary>In pipelines and workflows.</summary>
+    Any,
+    /// <summary>In pipelines only: it needs the Worker (the Code node, whose C# is built into it).</summary>
+    Pipeline,
+    /// <summary>In workflows only: a trigger the server fires only for them (a web hook, a file, a record), or an answer to the call that started one.</summary>
+    Workflow
 }
 
 /// <summary>The kinds of node the canvas's (+) offers, as "Add a next step".</summary>
@@ -138,6 +157,8 @@ public enum SettingPicks
     Credential,
     /// <summary>One of the values a connector's options source gives (<see cref="PicksAttribute.Source"/>): a bucket, a site, a folder.</summary>
     Option,
+    /// <summary>A search of the files: the search form's text, criteria, linked records and order, its values text or <c>{{ }}</c>.</summary>
+    FileSearch,
     /// <summary>One of the project's storages (<c>.gears/storage.json</c>), by name.</summary>
     Storage,
     /// <summary>A file type: a model marked as one, by name (Trigger-Models-Plan step 2).</summary>
@@ -164,13 +185,22 @@ public sealed class PicksAttribute(SettingPicks picks) : Attribute
 
     /// <summary>For <see cref="SettingPicks.Option"/>: the key of the options source (<see cref="Connectors.IConnectorOptions.Key"/>).</summary>
     public string? Source { get; set; }
+
+    /// <summary>
+    /// For <see cref="SettingPicks.Template"/>: the yes or no setting (its C# name) that says the text is
+    /// Fixed: used as it's typed, <c>{{ }}</c> and all. The inspector shows it as a switch above the text.
+    /// </summary>
+    public string? Fixed { get; set; }
+
+    /// <summary>For <see cref="SettingPicks.Template"/>: it may be as long as a message (<see cref="Gears.Expressions.Expressions.MaxMessageLength"/>).</summary>
+    public bool Long { get; set; }
 }
 
 /// <summary>
 /// Shows a node setting only while another setting has one of some values (an HTTP request's
-/// User only for Basic authentication); it's hidden, and kept, otherwise.
+/// User only for Basic authentication); it's hidden, and kept, otherwise. With several, all must hold.
 /// </summary>
-[AttributeUsage(AttributeTargets.Property, Inherited = true)]
+[AttributeUsage(AttributeTargets.Property, Inherited = true, AllowMultiple = true)]
 public sealed class ShownWhenAttribute(string setting, params object[] values) : Attribute
 {
     /// <summary>The other setting, by its C# name.</summary>
@@ -181,7 +211,10 @@ public sealed class ShownWhenAttribute(string setting, params object[] values) :
 }
 
 /// <summary>When a setting shows (<see cref="ShownWhenAttribute"/>): the other setting's JSON name, and its values (camelCase); any set value when empty.</summary>
-public sealed record SettingCondition(string Setting, IReadOnlyList<string> Values);
+/// <param name="Setting">The other setting's JSON name.</param>
+/// <param name="Values">Its values that show this one.</param>
+/// <param name="And">Another condition that must hold too; null for none.</param>
+public sealed record SettingCondition(string Setting, IReadOnlyList<string> Values, SettingCondition? And = null);
 
 /// <summary>
 /// The node type's outputs include the values of one of its settings (a list of names, or one):
@@ -320,8 +353,11 @@ public sealed record NodeTypeDescriptor(
     IReadOnlyList<string> Outputs, Type Type, Type SettingsType, IReadOnlyList<NodeSettingField> Settings,
     NodeGather Gather = NodeGather.Item, string? OutputsFrom = null, NodeKind Kind = NodeKind.App)
 {
-    /// <summary>It runs only in the Worker (<see cref="NodeTypeAttribute.WorkerOnly"/>).</summary>
-    public bool WorkerOnly { get; init; }
+    /// <summary>Where it's of use (<see cref="NodeTypeAttribute.Usage"/>).</summary>
+    public NodeUsage Usage { get; init; }
+
+    /// <summary>It runs only in the Worker: it's for pipelines only.</summary>
+    public bool WorkerOnly => Usage == NodeUsage.Pipeline;
 
     /// <summary>The key of the connector it's part of (<see cref="Connectors.GearsConnectorAttribute"/> on its assembly); null for none.</summary>
     public string? Connector { get; init; }
@@ -345,9 +381,14 @@ public sealed record NodeTypeDescriptor(
 /// <param name="Options">For a choice (an enum): the values it takes, as they're written (camelCase).</param>
 /// <param name="When">When it shows (<see cref="ShownWhenAttribute"/>); always when null.</param>
 /// <param name="Source">For an option: the options source's key (<see cref="PicksAttribute.Source"/>).</param>
+/// <param name="Fixed">For a template: the JSON name of the yes or no setting saying it's Fixed (<see cref="PicksAttribute.Fixed"/>).</param>
+/// <param name="Long">For a template: it may be as long as a message.</param>
+/// <param name="Group">The group it's in, folded away until it's opened (its <c>[Display(GroupName = …)]</c>); null for none.</param>
+/// <param name="Labels">For a choice: what each of <paramref name="Options"/> is called, when any says (<c>[Display(Name = …)]</c> on the enum's value); null for a value that doesn't.</param>
 public sealed record NodeSettingField(string Name, string Type, string Label, string? Description, bool Required,
     string? Picks = null, string? Of = null, string? Kinds = null, JsonNode? Default = null, IReadOnlyList<string>? Options = null,
-    SettingCondition? When = null, string? Source = null);
+    SettingCondition? When = null, string? Source = null, string? Fixed = null, bool Long = false,
+    string? Group = null, IReadOnlyList<string?>? Labels = null);
 
 /// <summary>The node types found in assemblies: the canvas's palette, and what workers run.</summary>
 public sealed class NodeTypeRegistry
@@ -391,7 +432,7 @@ public sealed class NodeTypeRegistry
         var descriptor = new NodeTypeDescriptor(key, attribute.Name, attribute.Category, attribute.Description,
             attribute.ChangesShape, outputs, type, settingsType, FieldsOf(settingsType), gather, outputsFrom, attribute.Kind)
         {
-            WorkerOnly = attribute.WorkerOnly,
+            Usage = attribute.Usage,
             Connector = type.Assembly.GetCustomAttribute<Connectors.GearsConnectorAttribute>()?.Key,
             Sends = attribute.Sends is { } sends
                 ? JsonNode.Parse(sends) as JsonObject ?? throw new ArgumentException($"{type.Name}'s Sends must be a JSON object.", nameof(type))
@@ -423,18 +464,21 @@ public sealed class NodeTypeRegistry
             {
                 var display = p.GetCustomAttribute<DisplayAttribute>();
                 var picks = p.GetCustomAttribute<PicksAttribute>();
+                // An enum's values, in the order they're declared.
+                var choices = (Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType) is { IsEnum: true } choice
+                    ? choice.GetFields(BindingFlags.Public | BindingFlags.Static)
+                        .Where(f => f.GetCustomAttribute<System.ComponentModel.BrowsableAttribute>() is not { Browsable: false }).ToList() : null;
+                List<string?>? labels = choices is null ? null : [.. choices.Select(f => f.GetCustomAttribute<DisplayAttribute>()?.GetName())];
                 return new NodeSettingField(JsonNamingPolicy.CamelCase.ConvertName(p.Name), TypeName(p.PropertyType),
                     display?.GetName() ?? p.Name, display?.GetDescription(), p.GetCustomAttribute<RequiredAttribute>() is not null,
                     picks is null ? null : JsonNamingPolicy.CamelCase.ConvertName(picks.Picks.ToString()),
                     picks?.Of is { } of ? JsonNamingPolicy.CamelCase.ConvertName(of) : null, picks?.Kinds, DefaultOf(p, initial),
-                    (Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType) is { IsEnum: true } choice
-                        ? [.. Enum.GetNames(choice).Where(n => choice.GetField(n)!.GetCustomAttribute<System.ComponentModel.BrowsableAttribute>() is not { Browsable: false })
-                            .Select(JsonNamingPolicy.CamelCase.ConvertName)] : null,
-                    p.GetCustomAttribute<ShownWhenAttribute>() is { } when
-                        ? new SettingCondition(JsonNamingPolicy.CamelCase.ConvertName(when.Setting),
-                            [.. when.Values.Select(v => JsonNamingPolicy.CamelCase.ConvertName(v.ToString()!))])
-                        : null,
-                    picks?.Source);
+                    choices is null ? null : [.. choices.Select(f => JsonNamingPolicy.CamelCase.ConvertName(f.Name))],
+                    p.GetCustomAttributes<ShownWhenAttribute>().Reverse().Aggregate((SettingCondition?)null, (and, when) =>
+                        new SettingCondition(JsonNamingPolicy.CamelCase.ConvertName(when.Setting),
+                            [.. when.Values.Select(v => JsonNamingPolicy.CamelCase.ConvertName(v.ToString()!))], and)),
+                    picks?.Source, picks?.Fixed is { } asTyped ? JsonNamingPolicy.CamelCase.ConvertName(asTyped) : null, picks?.Long ?? false,
+                    display?.GetGroupName(), labels?.Any(l => l is not null) == true ? labels : null);
             })];
     }
 

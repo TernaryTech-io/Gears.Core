@@ -72,6 +72,15 @@ public static class QuerySchema
                 new QueryField(nameof(FileRecord.Metadata), nameof(FileRecord.Metadata), QueryFieldType.Text)
             ], CatalogSchema(provider));
 
+    /// <summary>The catalog's links from files to records (<c>FileLink</c>), as a read-only query source: each one's record type and key, and its file's id.</summary>
+    internal static QuerySource FileLinks(DataSourceProvider provider)
+        => new(nameof(FileLink), nameof(FileLink),
+            [
+                new QueryField(nameof(FileLink.RecordType), nameof(FileLink.RecordType), QueryFieldType.Text, false),
+                new QueryField(nameof(FileLink.RecordKey), nameof(FileLink.RecordKey), QueryFieldType.Text, false),
+                new QueryField(nameof(FileLink.FileId), nameof(FileLink.FileId), QueryFieldType.Key, false)
+            ], CatalogSchema(provider));
+
     /// <summary>The catalog's schema: <c>storage</c> where the database has schemas.</summary>
     private static string? CatalogSchema(DataSourceProvider provider) => provider is DataSourceProvider.PgSql or DataSourceProvider.MsSql ? "storage" : null;
 

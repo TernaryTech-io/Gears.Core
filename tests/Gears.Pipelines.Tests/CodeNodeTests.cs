@@ -147,7 +147,7 @@ public sealed class CodeNodeTests
 
         // Its type: in Core, so offered without a build, but only for the Worker; outputs from its setting.
         var type = Types.Find("code")!;
-        Assert.True(type.WorkerOnly);
+        Assert.Equal((NodeUsage.Pipeline, true), (type.Usage, type.WorkerOnly));
         Assert.Equal("outputs", type.OutputsFrom);
         Assert.Equal("code", type.Settings.Single(s => s.Name == "code").Picks);
     }

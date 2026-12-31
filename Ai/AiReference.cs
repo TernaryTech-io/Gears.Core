@@ -570,6 +570,8 @@ public static class AiReference
         text.Append('\n');
         if (node.WorkerOnly)
             text.Append("It runs only in pipelines, not in workflows.\n");
+        else if (node.Usage == nameof(Pipelines.NodeUsage.Workflow))
+            text.Append("It runs only in workflows, not in pipelines.\n");
         text.Append("Outputs: ").AppendJoin(", ", node.Outputs).Append('\n');
         if (node.Settings.Count > 0)
         {
@@ -582,8 +584,8 @@ public static class AiReference
                 text.Append("): ").Append(setting.Label);
                 if (setting.Description is { Length: > 0 } help)
                     text.Append(". ").Append(help);
-                if (setting.When is { } when)
-                    text.Append(" (when ").Append(when.Setting).Append(" is ").AppendJoin(" or ", when.Values).Append(')');
+                for (var when = setting.When; when is not null; when = when.And)
+                    text.Append(when == setting.When ? " (when " : " and ").Append(when.Setting).Append(" is ").AppendJoin(" or ", when.Values).Append(when.And is null ? ")" : "");
                 text.Append('\n');
             }
         }

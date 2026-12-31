@@ -40,16 +40,19 @@ public sealed class SearchService(PageDataService data, QueryService queries, Se
     /// <summary>What a search says when the engine couldn't answer and the database search did.</summary>
     public const string EngineDownNotice = "The search engine couldn't be reached, so these results are from the database search: they aren't ranked.";
 
-    /// <summary>Runs <paramref name="request"/> in <paramref name="environment"/> for <paramref name="caller"/>.</summary>
+    /// <summary>
+    /// Runs <paramref name="request"/> in <paramref name="environment"/> for <paramref name="caller"/>. It may ask for
+    /// <paramref name="most"/> results: <see cref="MaxTake"/>, or up to <see cref="QueryRunner.MaxRows"/> for the server's own use.
+    /// </summary>
     /// <exception cref="GearsException">
     /// A target isn't a model, is left out of search, or can't take its criteria (validation, not
     /// found); the caller may not search a model it names (forbidden).
     /// </exception>
     public async Task<SearchResult> SearchAsync(GearsProject project, EnvironmentSlug environment, SearchCaller caller, SearchRequest request,
-        CancellationToken token = default)
+        CancellationToken token = default, int most = MaxTake)
     {
-        if (request.Skip < 0 || request.Take < 1 || request.Take > MaxTake)
-            throw new GearsException(GearsError.Validation, $"'skip' must be at least 0 and 'take' between 1 and {MaxTake}.");
+        if (request.Skip < 0 || request.Take < 1 || request.Take > most)
+            throw new GearsException(GearsError.Validation, $"'skip' must be at least 0 and 'take' between 1 and {most}.");
         var named = request.Targets is { Count: > 0 };
         if (named && request.Targets!.Count > MaxTargets)
             throw new GearsException(GearsError.Validation, $"Search at most {MaxTargets} models at once.");
@@ -258,8 +261,7 @@ public sealed class SearchService(PageDataService data, QueryService queries, Se
             foreach (var link in target.Linked ?? [])
                 if (document.Models.FirstOrDefault(m => m.Name == link.Model && m.Source is null && !m.Embedded) is null)
                     throw new GearsException(GearsError.Validation, $"Files are linked to the Project Database's records: there's no model {link.Model} there.");
-            return new SearchPlan(target with { Model = QuerySchema.FilesSource }, null, SearchKinds.Files,
-                [nameof(FileRecord.FileName), nameof(FileRecord.Path), nameof(FileRecord.FileType), FileCriteria.Tags], nameof(FileRecord.FileName));
+            return FilesPlan(target);
         }
         var model = document.Models.FirstOrDefault(m => m.Name == target.Model && !m.Embedded)
             ?? document.Models.FirstOrDefault(m => string.Equals(m.Name, target.Model, StringComparison.OrdinalIgnoreCase) && !m.Embedded)
@@ -274,6 +276,11 @@ public sealed class SearchService(PageDataService data, QueryService queries, Se
         var title = own.Title is { } t && model.Properties.Any(p => p.Name == t) ? t : PageDataService.DisplayOf(model);
         return new SearchPlan(target with { Model = model.Name }, model.Source, SearchKinds.Records, fields, title);
     }
+
+    /// <summary>A target of the files worked out.</summary>
+    internal static SearchPlan FilesPlan(SearchTarget target)
+        => new(target with { Model = QuerySchema.FilesSource }, null, SearchKinds.Files,
+            [nameof(FileRecord.FileName), nameof(FileRecord.Path), nameof(FileRecord.FileType), FileCriteria.Tags], nameof(FileRecord.FileName));
 
     /// <summary>Whether a name is the files: <c>Files</c>, unless a model of the project has that name.</summary>
     private static bool IsFiles(ModelDocument document, string name)

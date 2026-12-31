@@ -12,8 +12,17 @@ namespace Gears.Search;
 /// <c>contains</c> on the target's text fields: each word in one of them. It has no ranking,
 /// typo tolerance or facet counts.
 /// </summary>
-public sealed class DatabaseSearchProvider(PageDataService data, QueryService queries) : ISearchProvider
+public sealed class DatabaseSearchProvider : ISearchProvider
 {
+    private readonly ISearchReads _reads;
+
+    /// <summary>The server's.</summary>
+    public DatabaseSearchProvider(PageDataService data, QueryService queries) : this(new ServerSearchReads(data, queries))
+    {
+    }
+
+    internal DatabaseSearchProvider(ISearchReads reads) => _reads = reads;
+
     /// <summary>The most words of the text matched.</summary>
     public const int MaxWords = 8;
 
@@ -73,11 +82,9 @@ public sealed class DatabaseSearchProvider(PageDataService data, QueryService qu
 
         // A criterion checked in memory reads the first rows that might meet it, then pages them here.
         var inMemory = refinements.Count > 0;
-        var item = new DataItem { Id = "search", Name = "search", Kind = DataItemKinds.Model, Model = target.Model, Source = plan.Source };
-        var request = new PageDataRequest(null, null, null, null, all.Count > 0 ? new FilterGroup { Logic = FilterLogic.And, Children = all } : null,
-            target.Sort, inMemory ? 0 : skip, inMemory ? QueryRunner.MaxRows : take);
-        var result = await data.QueryAsync(scope.Project, scope.Environment, item, request, token, scope.MayRead, scope.LimitFiles);
-        var names = result.Columns.Select(c => c.Name).ToList();
+        var result = await _reads.QueryAsync(scope, plan, all.Count > 0 ? new FilterGroup { Logic = FilterLogic.And, Children = all } : null,
+            inMemory ? 0 : skip, inMemory ? QueryRunner.MaxRows : take, token);
+        var names = result.Columns.ToList();
         IReadOnlyList<object?[]> rows = result.Rows;
         var total = result.Total ?? rows.Count;
         if (inMemory)
@@ -104,29 +111,8 @@ public sealed class DatabaseSearchProvider(PageDataService data, QueryService qu
         => string.IsNullOrWhiteSpace(text) ? []
             : [.. text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).Take(MaxWords)];
 
-    /// <summary>
-    /// The files linked to records of the link's model that meet its criteria, by id: the model
-    /// joined to its <c>Files</c>, read as the caller may (searching the model, seeing the files).
-    /// Whether there may be more than were read.
-    /// </summary>
-    internal async Task<(List<string> Ids, bool More)> LinkedFilesAsync(SearchScope scope, SearchLink link, CancellationToken token)
-    {
-        var query = new QueryModel
-        {
-            Source = link.Model,
-            Joins = [new QueryJoin { Name = QuerySchema.FilesSource, Relation = QuerySchema.FilesSource }],
-            Columns = [$"{QuerySchema.FilesSource}.Id"],
-            Filter = link.Filter is { Children.Count: > 0 } filter ? filter : null,
-            Take = QueryRunner.MaxRows
-        };
-        var (_, result) = await queries.RunAsync(scope.Project, query, scope.Environment, token, async expanded =>
-        {
-            await scope.MayRead([expanded.Source, .. expanded.Joins.Select(j => j.Source)]);
-            await scope.LimitFiles(expanded);
-        });
-        var ids = result.Rows.Select(r => r[0]?.ToString()).OfType<string>().Where(i => i.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        return (ids, result.Truncated || (result.Total ?? 0) > result.Rows.Count);
-    }
+    /// <summary>The files linked to records of the link's model that meet its criteria, by id, and whether there may be more than were read.</summary>
+    internal Task<(List<string> Ids, bool More)> LinkedFilesAsync(SearchScope scope, SearchLink link, CancellationToken token) => _reads.LinkedFilesAsync(scope, link, token);
 
     private static SearchGroup Empty(SearchPlan plan) => new(plan.Target.Model, plan.Kind, plan.Source, plan.TitleField, 0, false, []);
 }

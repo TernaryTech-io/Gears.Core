@@ -24,8 +24,8 @@ public sealed record PageActionInfo(string Kind, string Automation, string NodeI
 public sealed record PageActionRequest(string Kind, string Name, JsonArray? Rows, JsonObject? Values, string? Model);
 
 /// <summary>
-/// What a page action started: a workflow's run with its result (a Respond node's body, or the
-/// last step's first item), or a pipeline's run with an item per row.
+/// What a page action started: a workflow's run with its result (a Respond node's body, its
+/// redirect as <c>{ "redirect": address }</c>, its file as <c>{ "file": … }</c>, or the last step's first item), or a pipeline's run with an item per row.
 /// </summary>
 public sealed record PageActionResult(string Kind, string? RunId, string Status, JsonNode? Result, string? Error, int Items);
 
@@ -380,6 +380,13 @@ public sealed class AutomationTriggers(PipelineService pipelines, WorkflowServic
         return item;
     }
 
+    /// <summary>What a page gets from a workflow: what a Respond node answers (a redirect's address or a file, for the page to use as it likes), or the last step's first item.</summary>
+    private static JsonNode? ResultOf(WorkflowReply reply, WorkflowRunInfo run)
+        => reply.Location is { } location ? new JsonObject { ["redirect"] = location }
+            : reply.File is { } file ? new JsonObject { ["file"] = file.Item.DeepClone() }
+            : reply.Status is not null ? reply.Body?.DeepClone()
+            : run.Trace?.LastOrDefault(s => s.Items.Count > 0)?.Items[0].State["values"]?.DeepClone();
+
     /// <summary>
     /// Runs an automation from a page (decision 42), if the caller's role there is at least its
     /// trigger's (decision 43): a workflow on the server, with <c>rows</c> and the values, giving
@@ -416,7 +423,7 @@ public sealed class AutomationTriggers(PipelineService pipelines, WorkflowServic
                 var run = await runner.RunAsync(project, environment, user, t.Definition, RowItem(request.Values, rows[i]), "Page action", t.Node.Id, reply, token);
                 lastRun = run.Id;
                 results.Add(run.Status == "Failed" ? null
-                    : reply.Status is not null ? reply.Body?.DeepClone() : run.Trace?.LastOrDefault(s => s.Items.Count > 0)?.Items[0].State["values"]?.DeepClone());
+                    : ResultOf(reply, run));
                 if (run.Status == "Failed")
                     errors.Add($"Row {i + 1}: {run.Error}");
             }
@@ -430,7 +437,7 @@ public sealed class AutomationTriggers(PipelineService pipelines, WorkflowServic
             values["rows"] = rows.DeepClone();
             var reply = new WorkflowReply();
             var run = await runner.RunAsync(project, environment, user, t.Definition, values, "Page action", t.Node.Id, reply, token);
-            JsonNode? result = reply.Status is not null ? reply.Body?.DeepClone() : run.Trace?.LastOrDefault(s => s.Items.Count > 0)?.Items[0].State["values"]?.DeepClone();
+            JsonNode? result = ResultOf(reply, run);
             return new PageActionResult(Workflow, run.Id, run.Status, run.Status == "Failed" ? null : result, run.Error, 1);
         }
 

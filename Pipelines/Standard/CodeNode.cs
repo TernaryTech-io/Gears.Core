@@ -26,7 +26,7 @@ public sealed class CodeSettings
 /// results, the project's models and the Worker's services, and the Worker's build compiles it.
 /// This node finds that class and runs it; an edit takes effect when the Worker is next built.
 /// </summary>
-[NodeType("Code", Key = Key, Category = "Code", Kind = NodeKind.Core, WorkerOnly = true,
+[NodeType("Code", Key = Key, Category = "Code", Kind = NodeKind.Core, Usage = NodeUsage.Pipeline,
     Description = "Runs C# you write over each item, built into the Worker: the project's models and services, and the node's results.")]
 [OutputsFrom(nameof(CodeSettings.Outputs))]
 public sealed class CodeNode(CodeBodies? bodies = null) : Node<CodeSettings>

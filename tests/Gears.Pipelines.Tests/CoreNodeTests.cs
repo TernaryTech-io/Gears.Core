@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Gears.Connectors;
+using Gears.Automation;
 using Gears.Pipelines;
 using Gears.Pipelines.Data;
 using Gears.Pipelines.Standard;
@@ -70,6 +71,132 @@ public sealed class CoreNodeTests
 
         var only = (await RunAsync(Node("SetValues", Settings(false)), ["Success"], null, new JsonObject { ["Amount"] = 21, ["Name"] = "ada" })).Values("Success");
         Assert.Equal(["Total", "customer", "Note", "name"], only.Select(p => p.Key));
+    }
+
+    // ---- Respond ----
+
+    private static JsonObject Call() => (JsonObject)JsonNode.Parse("""{ "body": { "name": "Jacob", "code": "0012", "tags": ["a"] }, "query": {}, "headers": {}, "method": "POST" }""")!;
+
+    [Theory]
+    // Plain text needs no {{ }}, and is a JSON text; JSON is sent as it is, not as a text in quotes.
+    [InlineData("Hello", null, "\"Hello\"")]
+    [InlineData("{ \"ok\": true }", null, "{\"ok\":true}")]
+    [InlineData("[1, 2]", "", "[1,2]")]
+    [InlineData("42", null, "42")]
+    [InlineData("{ \"hello\": \"{{ body.name }}\" }", "application/problem+json", "{\"hello\":\"Jacob\"}")]
+    [InlineData("{ not json {{ body.name }}", null, "\"{ not json Jacob\"")]
+    // An expression alone gives its value; values that read as a number stay text.
+    [InlineData("{{ body.name }}", null, "\"Jacob\"")]
+    [InlineData("{{ body.code }}", null, "\"0012\"")]
+    [InlineData("{{ body.tags }}", null, "[\"a\"]")]
+    [InlineData("1{{ count(body.tags) }}", null, "\"11\"")]
+    // Another content type sends the text as it's written.
+    [InlineData("{ \"ok\": true }", "text/plain", "\"{ \\u0022ok\\u0022: true }\"")]
+    public async Task Respond_sends_text_json_and_values(string body, string? contentType, string expected)
+    {
+        var reply = new WorkflowReply();
+        var settings = new JsonObject { ["body"] = body };
+        if (contentType is not null)
+            settings["contentType"] = contentType;
+        await RunAsync(Node("Respond", settings), ["Success"], s => s.AddSingleton(reply), Call());
+        Assert.Equal((200, expected), (reply.Status, reply.Body?.ToJsonString()));
+    }
+
+    [Theory]
+    [InlineData("Hi {{ name }}", "The item has no value named name, so it's empty in the answer. It has body, query, headers, method.")]
+    [InlineData("Hi {{ BODY.name }} on {{ today }}", null)]
+    public async Task Respond_says_which_names_the_item_doesnt_have(string body, string? message)
+    {
+        var ran = await RunAsync(Node("Respond", new JsonObject { ["body"] = body }), ["Success"], s => s.AddSingleton(new WorkflowReply()), Call());
+        Assert.Equal(message, ran.At("node").Message);
+    }
+
+    /// <summary>A Respond node's reply to a call, and what its step says.</summary>
+    private static async Task<(WorkflowReply Reply, string? Message, string? Text)> RespondAsync(JsonObject settings, JsonObject? call = null)
+    {
+        var reply = new WorkflowReply();
+        var ran = await RunAsync(Node("Respond", settings), ["Success", "Failure"], s => s.AddSingleton(reply), call ?? Call());
+        return (reply, ran.At("node").Message,
+            reply.Status is { } status ? new HookAnswer(status, reply.Body, reply.ContentType) { AsText = reply.AsText }.Text : null);
+    }
+
+    [Theory]
+    [InlineData("json", "Hi {{ body.name }}", false, "application/json", "\"Hi Jacob\"")]
+    [InlineData("text", "Hi {{ body.name }}", false, "text/plain", "Hi Jacob")]
+    [InlineData("text", "{{ body.tags }}", false, "text/plain", "[\"a\"]")]
+    // Fixed: as it's typed, {{ }} and all.
+    [InlineData("text", "Hi {{ body.name }", true, "text/plain", "Hi {{ body.name }")]
+    [InlineData("json", "{ \"template\": \"{{ name }}\" }", true, "application/json", "{\"template\":\"{{ name }}\"}")]
+    [InlineData("json", "{{ name }}", true, "application/json", "\"{{ name }}\"")]
+    [InlineData("noData", "Hi", false, "application/json", null)]
+    public async Task Respond_answers_with_json_text_or_nothing(string with, string body, bool asTyped, string type, string? expected)
+    {
+        var (reply, message, text) = await RespondAsync(new JsonObject { ["respondsWith"] = with, ["body"] = body, ["bodyFixed"] = asTyped });
+        Assert.Equal((with == "noData" ? 204 : 200, type, expected, null), (reply.Status, reply.ContentType, text, message));
+    }
+
+    [Fact]
+    public async Task Respond_answers_with_the_text_type_and_status_it_names()
+    {
+        var (reply, _, text) = await RespondAsync(new JsonObject { ["respondsWith"] = "text", ["contentType"] = "application/json", ["status"] = 201, ["body"] = "Hi" });
+        Assert.Equal((201, "application/json", "Hi"), (reply.Status, reply.ContentType, text));
+        // Text with no body: the item's values.
+        Assert.Contains("\"name\":\"Jacob\"", (await RespondAsync(new JsonObject { ["respondsWith"] = "text" })).Text);
+        // A type left from when it was Text isn't JSON's.
+        Assert.Equal("application/json", (await RespondAsync(new JsonObject { ["respondsWith"] = "json", ["contentType"] = "text/html", ["body"] = "Hi" })).Reply.ContentType);
+        // Saved before there was a choice: its content type says it.
+        Assert.Equal("<b>Jacob</b>", (await RespondAsync(new JsonObject { ["contentType"] = "text/html", ["body"] = "<b>{{ body.name }}</b>" })).Text);
+
+        var (none, message, _) = await RespondAsync(new JsonObject { ["respondsWith"] = "text", ["contentType"] = "words" });
+        Assert.Equal((null, "words isn't a content type: text/plain, text/html, application/xml…"), (none.Status, message));
+        Assert.Equal("99 isn't a status to answer with: use 200 to 599.", (await RespondAsync(new JsonObject { ["status"] = 99 })).Message);
+    }
+
+    [Fact]
+    public async Task Respond_writes_values_into_json_so_it_still_reads()
+    {
+        var call = new JsonObject { ["name"] = "Ann \"Bo\"\n\\ Lee", ["qty"] = 3, ["ok"] = true, ["tags"] = new JsonArray("a", 1), ["none"] = null };
+        var (_, message, text) = await RespondAsync(new JsonObject
+        {
+            ["body"] = """{ "say \"{{ qty }}\"": "Hi {{ name }}", "name": {{ name }}, "qty": {{ qty }}, "ok": {{ ok }}, "tags": {{ tags }}, "none": {{ none }}, "list": "{{ tags }}" }"""
+        }, call);
+        Assert.Null(message);
+        Assert.True(JsonNode.DeepEquals(new JsonObject
+        {
+            ["say \"3\""] = "Hi Ann \"Bo\"\n\\ Lee", ["name"] = "Ann \"Bo\"\n\\ Lee", ["qty"] = 3, ["ok"] = true, ["tags"] = new JsonArray("a", 1), ["none"] = null, ["list"] = "[\"a\",1]"
+        }, JsonNode.Parse(text!)), text);
+
+        // More than an expression field holds; and JSON that isn't, said so.
+        var rows = string.Join(", ", Enumerable.Range(0, 400).Select(i => $"{{ \"n\": {i} }}"));
+        Assert.Equal(401, JsonNode.Parse((await RespondAsync(new JsonObject { ["body"] = $"[ {rows}, {{{{ qty }}}} ]" }, call)).Text!)!.AsArray().Count);
+        Assert.Equal("The body isn't JSON, so it's sent as a text in quotes.", (await RespondAsync(new JsonObject { ["body"] = "{ \"a\": 1, }" })).Message);
+    }
+
+    [Theory]
+    [InlineData("https://shop.example.com/thanks?name={{ body.name }}", null, 302, "https://shop.example.com/thanks?name=Jacob")]
+    [InlineData("/orders/{{ body.code }}?é#top", 303, 303, "/orders/0012?%C3%A9#top")]
+    // A line break can't start another header.
+    [InlineData("https://shop.example.com/a\nX-Evil: 1", null, 302, "https://shop.example.com/a%0AX-Evil:%201")]
+    [InlineData("//evil.example.com", null, null, "The redirect's address isn't https://… or a path here (/…).")]
+    [InlineData("/\\evil.example.com", null, null, "The redirect's address isn't https://… or a path here (/…).")]
+    [InlineData("javascript:alert(1)", null, null, "The redirect's address isn't https://… or a path here (/…).")]
+    [InlineData("", null, null, "The redirect's address isn't https://… or a path here (/…).")]
+    [InlineData("https://shop.example.com", 200, null, "200 isn't a redirect's code: use 301, 302, 303, 307, 308.")]
+    public async Task Respond_redirects_to_a_web_address_or_a_path_here(string address, int? code, int? status, string expected)
+    {
+        var settings = new JsonObject { ["respondsWith"] = "redirect", ["address"] = address };
+        if (code is not null)
+            settings["redirectCode"] = code;
+        var (reply, message, text) = await RespondAsync(settings);
+        Assert.Equal((status, expected, null), (reply.Status, reply.Location ?? message, text));
+    }
+
+    [Fact]
+    public void Responds_body_is_text_with_or_without_expressions_and_can_be_fixed()
+    {
+        var body = Types.Find("Respond")!.Settings.Single(s => s.Name == "body");
+        Assert.Equal(("template", "bodyFixed", true), (body.Picks, body.Fixed, body.Long));
+        Assert.Equal(["json", "text"], body.When!.Values);
     }
 
     // ---- Branch ----
