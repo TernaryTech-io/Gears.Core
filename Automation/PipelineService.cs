@@ -2,6 +2,7 @@ using System.Text.Json;
 using Gears.Hosting;
 using Gears.Licensing;
 using Gears.Pipelines;
+using Gears.Pipelines.Standard;
 using Gears.Records;
 using Gears.Workspaces;
 
@@ -73,13 +74,34 @@ public sealed class WorkflowService(ProjectWorkspace workspace, BuildQueue queue
     /// <summary>A saved workflow's first run shouldn't wait for the models to compile.</summary>
     protected override void Saved(GearsProject project) => libraries.Warm(project);
 
-    /// <summary>The server runs workflows, so a node type that runs only in the Worker (Code) can't be in one.</summary>
+    /// <summary>
+    /// The server runs workflows, so a node type that runs only in the Worker (Code) can't be in one.
+    /// A web hook that checks a secret but names none refuses every call.
+    /// </summary>
     protected override Task<IReadOnlyList<PipelineIssue>> MoreIssuesAsync(GearsProject project, EnvironmentSlug environment, string? commit,
         PipelineDefinition pipeline, CancellationToken token)
         => Task.FromResult<IReadOnlyList<PipelineIssue>>([.. pipeline.Nodes
             .Where(n => NodeHost.Standard.Find(n.Type) is { WorkerOnly: true })
             .Select(n => new PipelineIssue(IssueSeverity.Error, $"nodes[{n.Id}]",
-                $"{NodeHost.Standard.Find(n.Type)!.Name} runs only in pipelines, in the Worker: in a workflow, use Script.") { Code = "node-type" })]);
+                $"{NodeHost.Standard.Find(n.Type)!.Name} runs only in pipelines, in the Worker: in a workflow, use Script.") { Code = "node-type" }),
+            .. pipeline.Nodes.Where(ChecksNoSecret).Select(n => new PipelineIssue(IssueSeverity.Warning, $"nodes[{n.Id}].settings.secret",
+                "Its Authentication needs a secret from the Vault: without one, every call is refused.") { Code = "setting" })]);
+
+    private static bool ChecksNoSecret(NodeDefinition node)
+    {
+        if (!string.Equals(node.Type, "WebHookTrigger", StringComparison.OrdinalIgnoreCase))
+            return false;
+        try
+        {
+            var settings = (WebHookSettings)NodeTypeRegistry.ReadSettings(NodeHost.Standard.Find(node.Type)!, node.Settings);
+            return settings.Check is HookCheck.Secret or HookCheck.Signature && string.IsNullOrWhiteSpace(settings.Secret);
+        }
+        catch (JsonException)
+        {
+            // Settings that don't read are reported on their own.
+            return false;
+        }
+    }
 }
 
 /// <summary>

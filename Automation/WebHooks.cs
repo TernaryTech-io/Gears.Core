@@ -17,7 +17,18 @@ public sealed record HookCall(string Method, IReadOnlyDictionary<string, string>
     string? ContentType);
 
 /// <summary>What a web hook answers: a status, and a body (JSON unless the content type says otherwise).</summary>
-public sealed record HookAnswer(int Status, JsonNode? Body, string ContentType = "application/json");
+public sealed record HookAnswer(int Status, JsonNode? Body, string ContentType = "application/json")
+{
+    /// <summary>For a redirect: where the caller is sent.</summary>
+    public string? Location { get; init; }
+
+    /// <summary>Whether a <see cref="Body"/> that's text is sent as it is, even with a JSON content type.</summary>
+    public bool AsText { get; init; }
+
+    /// <summary>The body as it's sent; null for none (a status alone, or one that can't have a body).</summary>
+    public string? Text => Body is null || Status is 204 or 205 or 304 ? null
+        : Body is JsonValue value && value.TryGetValue<string>(out var plain) && (AsText || !RespondSettings.IsJson(ContentType)) ? plain : Body.ToJsonString();
+}
 
 /// <summary>
 /// Web hooks: a call to <c>/hooks/{environment}/{app}/{path}</c> starts the environment's
@@ -30,6 +41,12 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
 {
     /// <summary>The largest body taken.</summary>
     public const int MaxBody = 1024 * 1024;
+
+    /// <summary>How old (or how far ahead) a signature that holds its time may be.</summary>
+    public static readonly TimeSpan SignatureAge = TimeSpan.FromMinutes(5);
+
+    /// <summary>What the caller is told when what's wrong is ours, not its call's.</summary>
+    private const string NotAllowed = "The call isn't allowed.";
 
     // Not passed on to the run (nor is the header holding the trigger's secret).
     private static readonly HashSet<string> Private = new(StringComparer.OrdinalIgnoreCase) { "Authorization", "Cookie", "Proxy-Authorization" };
@@ -51,10 +68,10 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
                 ? new GearsException(GearsError.NotFound, $"The web hook {wanted} takes {string.Join(", ", found.Select(f => f.Settings.Method.ToString().ToUpperInvariant()))}.")
                 : new GearsException(GearsError.NotFound, $"No workflow in {environments.Info(project, environment).Name} has the web hook {wanted}.");
 
-        if (Refused(project, environment, hook.Settings, call) is { } reason)
+        if (Refused(project, environment, hook.Settings, call) is { } refused)
         {
-            log.LogWarning("A call to the web hook {Path} in {Project} ({Environment}) was refused: {Reason}", wanted, project.Slug, environment.Value, reason);
-            throw new GearsException(GearsError.Unauthorized, reason);
+            log.LogWarning("A call to the web hook {Path} in {Project} ({Environment}) was refused: {Reason}", wanted, project.Slug, environment.Value, refused.Reason);
+            throw new GearsException(GearsError.Unauthorized, refused.Told);
         }
 
         var values = Values(call, hook.Settings);
@@ -74,7 +91,7 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
                 var reply = new WorkflowReply();
                 var run = await runner.RunAsync(project, environment, null, hook.Workflow, values, trigger, hook.Node.Id, reply, token);
                 if (reply.Status is { } status)
-                    return new HookAnswer(status, reply.Body, reply.ContentType);
+                    return new HookAnswer(status, reply.Body, reply.ContentType) { Location = reply.Location, AsText = reply.AsText };
                 return run.Status == "Failed" ? Failed(run) : new HookAnswer(204, null);
             }
             default:
@@ -90,52 +107,97 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
 
     private static HookAnswer Failed(WorkflowRunInfo run) => new(500, new JsonObject { ["error"] = run.Error ?? "The run failed.", ["runId"] = run.Id });
 
+    /// <summary>Why a call is refused: for the log, and what the caller is told (nothing of how the trigger or the Vault is set up).</summary>
+    private sealed record Refusal(string Reason, string Told)
+    {
+        public Refusal(string reason) : this(reason, reason) { }
+    }
+
     /// <summary>Why the call fails the trigger's check; null when it passes.</summary>
-    private string? Refused(GearsProject project, EnvironmentSlug environment, WebHookSettings settings, HookCall call)
+    private Refusal? Refused(GearsProject project, EnvironmentSlug environment, WebHookSettings settings, HookCall call)
     {
         switch (settings.Check)
         {
             case HookCheck.Secret:
             {
                 var header = SecretHeader(settings);
-                var expected = SecretOf(project, environment, settings);
-                if (expected is null)
-                    return $"The trigger's secret ({settings.Secret}) has no value in this environment's Vault.";
-                return Header(call, header) is { } given && Same(given, expected) ? null : $"The {header} header doesn't hold the secret.";
+                if (SecretOf(project, environment, settings, out var unset) is not { } expected)
+                    return unset;
+                return Header(call, header) is { } given && Same(given, expected) ? null : new Refusal($"The {header} header doesn't hold the secret.");
             }
             case HookCheck.Signature:
             {
-                var header = string.IsNullOrWhiteSpace(settings.Header) ? "X-Signature-256" : settings.Header.Trim();
-                var secret = SecretOf(project, environment, settings);
-                if (secret is null)
-                    return $"The trigger's secret ({settings.Secret}) has no value in this environment's Vault.";
+                var stripe = settings.Signature == HookSignature.Stripe;
+                var header = !string.IsNullOrWhiteSpace(settings.Header) ? settings.Header.Trim() : stripe ? "Stripe-Signature" : "X-Signature-256";
+                if (SecretOf(project, environment, settings, out var unset) is not { } secret)
+                    return unset;
                 if (Header(call, header) is not { } given)
-                    return $"The call has no {header} header.";
+                    return new Refusal($"The call has no {header} header.");
+                if (stripe)
+                    return StripeProblem(given, secret, call.Body, DateTimeOffset.UtcNow) is { } problem ? new Refusal($"The {header} signature {problem}.") : null;
                 var hash = settings.Algorithm == HookAlgorithm.Sha1
                     ? HMACSHA1.HashData(Encoding.UTF8.GetBytes(secret), call.Body)
                     : HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), call.Body);
                 var signature = given.Contains('=') && given.IndexOf('=') < 8 ? given[(given.IndexOf('=') + 1)..] : given;
                 return Same(signature.Trim().ToLowerInvariant(), Convert.ToHexStringLower(hash)) || Same(signature.Trim(), Convert.ToBase64String(hash))
-                    ? null : $"The {header} signature doesn't match the body.";
+                    ? null : new Refusal($"The {header} signature doesn't match the body.");
             }
             case HookCheck.ApiKey:
             {
                 var authorization = Header(call, "Authorization") ?? "";
                 var key = authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? keys.Validate(authorization["Bearer ".Length..].Trim()) : null;
                 return key is not null && key.ProjectId == project.Id && string.Equals(key.Environment, environment.Value, StringComparison.OrdinalIgnoreCase)
-                    ? null : "Send one of the project's Api Keys for this environment as Authorization: Bearer ….";
+                    ? null : new Refusal("Send one of the project's Api Keys for this environment as Authorization: Bearer ….");
             }
             default:
                 return null;
         }
     }
 
+    /// <summary>
+    /// What's wrong with a signature in Stripe's format, <c>t={seconds},v1={hex}</c>: the HMAC-SHA256
+    /// of <c>{t}.{body}</c>, with more than one <c>v1</c> while its secret is changed. Null when it's right.
+    /// </summary>
+    internal static string? StripeProblem(string header, string secret, byte[] body, DateTimeOffset now)
+    {
+        var parts = header.Split(',').Select(p => p.Split('=', 2)).Where(p => p.Length == 2).Select(p => (Name: p[0].Trim(), Value: p[1].Trim())).ToList();
+        var time = parts.FirstOrDefault(p => p.Name == "t").Value;
+        var given = parts.Where(p => p.Name == "v1").Select(p => p.Value.ToLowerInvariant()).ToList();
+        if (!long.TryParse(time, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) || given.Count == 0)
+            return "isn't in Stripe's format (t=…,v1=…)";
+        var expected = Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), (byte[])[.. Encoding.UTF8.GetBytes($"{time}."), .. body]));
+        // Checked before its age, so only the sender learns the time is what's wrong.
+        if (!given.Any(g => Same(g, expected)))
+            return "doesn't match the body";
+        return Math.Abs((double)now.ToUnixTimeSeconds() - seconds) > SignatureAge.TotalSeconds ? $"wasn't made in the last {SignatureAge.TotalMinutes:0} minutes" : null;
+    }
+
     /// <summary>The header holding the secret, for a trigger that checks one.</summary>
     private static string SecretHeader(WebHookSettings settings)
         => string.IsNullOrWhiteSpace(settings.Header) ? "X-Gears-Secret" : settings.Header.Trim();
 
-    private string? SecretOf(GearsProject project, EnvironmentSlug environment, WebHookSettings settings)
-        => string.IsNullOrWhiteSpace(settings.Secret) ? null : vault.Reveal(project, environment, settings.Secret.Trim()) is { Length: > 0 } value ? value : null;
+    /// <summary>The value of the trigger's Vault secret; null, and why, when the environment has none.</summary>
+    private string? SecretOf(GearsProject project, EnvironmentSlug environment, WebHookSettings settings, out Refusal? unset)
+    {
+        unset = null;
+        if (string.IsNullOrWhiteSpace(settings.Secret))
+        {
+            unset = new Refusal("The trigger names no secret.", NotAllowed);
+            return null;
+        }
+        try
+        {
+            if (vault.Reveal(project, environment, settings.Secret.Trim()) is { Length: > 0 } value)
+                return value;
+            unset = new Refusal($"The trigger's secret ({settings.Secret}) has no value in this environment's Vault.", NotAllowed);
+        }
+        catch (GearsException e)
+        {
+            // No such secret, or one that can't be decrypted.
+            unset = new Refusal(e.Message, NotAllowed);
+        }
+        return null;
+    }
 
     private static bool Same(string given, string expected)
         => CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(expected));

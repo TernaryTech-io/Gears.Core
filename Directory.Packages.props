@@ -4,7 +4,7 @@
     <!-- The Gears.Framework and Gears.Data.* packages Gears.Core is built against. -->
     <GearsFrameworkVersion>0.3.4</GearsFrameworkVersion>
     <!-- The Gears.Templates package the tests make projects from. -->
-    <GearsTemplatesVersion>0.1.1</GearsTemplatesVersion>
+    <GearsTemplatesVersion>0.1.2</GearsTemplatesVersion>
   </PropertyGroup>
   <ItemGroup Label="Gears">
     <PackageVersion Include="Gears.Framework" Version="$(GearsFrameworkVersion)" />

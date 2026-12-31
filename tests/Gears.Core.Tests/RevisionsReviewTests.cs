@@ -48,6 +48,40 @@ public class RevisionsReviewTests
         Assert.All(new[] { "ManualTrigger", "ScheduleTrigger", "PageActionTrigger", "ExplorerActionTrigger" }, k => Assert.Contains(k, Of("Any")));
     }
 
+    [Fact]
+    public void A_signature_in_Stripes_format_is_of_the_time_and_the_body()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var body = System.Text.Encoding.UTF8.GetBytes("{\"type\":\"charge.succeeded\"}");
+        string Sign(DateTimeOffset at, string secret = "whsec_test") => Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(secret), (byte[])[.. System.Text.Encoding.UTF8.GetBytes($"{at.ToUnixTimeSeconds()}."), .. body]));
+        string? Problem(string header, byte[]? sent = null) => Gears.Automation.WebHooks.StripeProblem(header, "whsec_test", sent ?? body, now);
+
+        Assert.Null(Problem($"t={now.ToUnixTimeSeconds()},v1={Sign(now)}"));
+        // Its secret is being changed: signed with both, beside the test mode's v0.
+        Assert.Null(Problem($"t={now.ToUnixTimeSeconds()}, v1={Sign(now, "old")}, v1={Sign(now)}, v0=abc"));
+        Assert.Equal("doesn't match the body", Problem($"t={now.ToUnixTimeSeconds()},v1={Sign(now, "old")}"));
+        Assert.Equal("doesn't match the body", Problem($"t={now.ToUnixTimeSeconds()},v1={Sign(now)}", [1]));
+        // An old call sent again, with its own time or a new one put on it.
+        var old = now.AddMinutes(-6);
+        Assert.Equal("wasn't made in the last 5 minutes", Problem($"t={old.ToUnixTimeSeconds()},v1={Sign(old)}"));
+        Assert.Equal("doesn't match the body", Problem($"t={now.ToUnixTimeSeconds()},v1={Sign(old)}"));
+        foreach (var header in new[] { "", "sha256=abc", $"t={now.ToUnixTimeSeconds()}", $"t=soon,v1={Sign(now)}" })
+            Assert.Equal("isn't in Stripe's format (t=…,v1=…)", Problem(header));
+    }
+
+    [Fact]
+    public void A_web_hook_shows_only_the_settings_its_authentication_uses()
+    {
+        var settings = NodeCatalogs.Standard.Single(t => t.Key == "WebHookTrigger").Settings.ToDictionary(s => s.Name);
+        Assert.Equal(("Authentication", "secret"), (settings["check"].Label, settings["secret"].Picks));
+        Assert.Equal(["secret", "signature"], settings["secret"].When!.Values);
+        Assert.Equal(["secret", "signature"], settings["header"].When!.Values);
+        Assert.Equal(["signature"], settings["signature"].When!.Values);
+        // The algorithm goes with the standard format, which goes with Signature.
+        Assert.Equal(("signature", "standard"), (settings["algorithm"].When!.Setting, Assert.Single(settings["algorithm"].When!.Values)));
+    }
+
     [Theory]
     [InlineData("true", "Pipeline")]
     [InlineData("false", "Any")]

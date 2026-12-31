@@ -183,6 +183,15 @@ public sealed class PicksAttribute(SettingPicks picks) : Attribute
 
     /// <summary>For <see cref="SettingPicks.Option"/>: the key of the options source (<see cref="Connectors.IConnectorOptions.Key"/>).</summary>
     public string? Source { get; set; }
+
+    /// <summary>
+    /// For <see cref="SettingPicks.Template"/>: the yes or no setting (its C# name) that says the text is
+    /// Fixed: used as it's typed, <c>{{ }}</c> and all. The inspector shows it as a switch above the text.
+    /// </summary>
+    public string? Fixed { get; set; }
+
+    /// <summary>For <see cref="SettingPicks.Template"/>: it may be as long as a message (<see cref="Gears.Expressions.Expressions.MaxMessageLength"/>).</summary>
+    public bool Long { get; set; }
 }
 
 /// <summary>
@@ -367,9 +376,11 @@ public sealed record NodeTypeDescriptor(
 /// <param name="Options">For a choice (an enum): the values it takes, as they're written (camelCase).</param>
 /// <param name="When">When it shows (<see cref="ShownWhenAttribute"/>); always when null.</param>
 /// <param name="Source">For an option: the options source's key (<see cref="PicksAttribute.Source"/>).</param>
+/// <param name="Fixed">For a template: the JSON name of the yes or no setting saying it's Fixed (<see cref="PicksAttribute.Fixed"/>).</param>
+/// <param name="Long">For a template: it may be as long as a message.</param>
 public sealed record NodeSettingField(string Name, string Type, string Label, string? Description, bool Required,
     string? Picks = null, string? Of = null, string? Kinds = null, JsonNode? Default = null, IReadOnlyList<string>? Options = null,
-    SettingCondition? When = null, string? Source = null);
+    SettingCondition? When = null, string? Source = null, string? Fixed = null, bool Long = false);
 
 /// <summary>The node types found in assemblies: the canvas's palette, and what workers run.</summary>
 public sealed class NodeTypeRegistry
@@ -456,7 +467,7 @@ public sealed class NodeTypeRegistry
                         ? new SettingCondition(JsonNamingPolicy.CamelCase.ConvertName(when.Setting),
                             [.. when.Values.Select(v => JsonNamingPolicy.CamelCase.ConvertName(v.ToString()!))])
                         : null,
-                    picks?.Source);
+                    picks?.Source, picks?.Fixed is { } asTyped ? JsonNamingPolicy.CamelCase.ConvertName(asTyped) : null, picks?.Long ?? false);
             })];
     }
 

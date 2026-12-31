@@ -40,7 +40,7 @@ public static class Expressions
 
     /// <summary>Whether <paramref name="text"/> is one expression alone, whose value <see cref="Evaluate(string, Func{string, object?})"/> gives as it is.</summary>
     /// <exception cref="ExpressionException">It doesn't read.</exception>
-    public static bool IsOne(string text) => Read(text).Whole;
+    public static bool IsOne(string text) => Read(text, MaxMessageLength).Whole;
 
     /// <summary>
     /// Works out text with expressions: one expression alone gives its value as it is (a number, a
@@ -107,6 +107,38 @@ public static class Expressions
         var result = new StringBuilder();
         foreach (var part in Read(text, MaxMessageLength).Parts)
             result.Append(part.Node is null ? part.Text : encode is null ? Display(Run(part.Node, names)) : encode(Display(Run(part.Node, names))));
+        return result.ToString();
+    }
+
+    /// <summary>
+    /// JSON with expressions in it, up to <see cref="MaxMessageLength"/> characters, each one's value
+    /// written so the JSON still reads: inside a text (<c>"Hi {{ name }}"</c>) as text, its quotes and
+    /// line breaks escaped; elsewhere (<c>"total": {{ total }}</c>) as a JSON value, quoted when it's text.
+    /// </summary>
+    /// <exception cref="ExpressionException">An expression doesn't read, or calls what it can't.</exception>
+    public static string RenderJson(string text, Func<string, object?> names)
+    {
+        var result = new StringBuilder();
+        var (inText, escaped) = (false, false);
+        foreach (var part in Read(text, MaxMessageLength).Parts)
+        {
+            if (part.Node is not null)
+            {
+                var value = Run(part.Node, names);
+                result.Append(inText ? JsonEncodedText.Encode(Display(value)).ToString() : ToJson(value)?.ToJsonString() ?? "null");
+                continue;
+            }
+            result.Append(part.Text);
+            foreach (var c in part.Text ?? "")
+            {
+                if (escaped)
+                    escaped = false;
+                else if (c == '\\' && inText)
+                    escaped = true;
+                else if (c == '"')
+                    inText = !inText;
+            }
+        }
         return result.ToString();
     }
 
