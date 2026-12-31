@@ -72,6 +72,48 @@ public sealed class CoreNodeTests
         Assert.Equal(["Total", "customer", "Note", "name"], only.Select(p => p.Key));
     }
 
+    // ---- Respond ----
+
+    private static JsonObject Call() => (JsonObject)JsonNode.Parse("""{ "body": { "name": "Jacob", "code": "0012", "tags": ["a"] }, "query": {}, "headers": {}, "method": "POST" }""")!;
+
+    [Theory]
+    // Plain text needs no {{ }}, and is a JSON text; JSON is sent as it is, not as a text in quotes.
+    [InlineData("Hello", null, "\"Hello\"")]
+    [InlineData("{ \"ok\": true }", null, "{\"ok\":true}")]
+    [InlineData("[1, 2]", "", "[1,2]")]
+    [InlineData("42", null, "42")]
+    [InlineData("{ \"hello\": \"{{ body.name }}\" }", "application/problem+json", "{\"hello\":\"Jacob\"}")]
+    [InlineData("{ not json {{ body.name }}", null, "\"{ not json Jacob\"")]
+    // An expression alone gives its value; values that read as a number stay text.
+    [InlineData("{{ body.name }}", null, "\"Jacob\"")]
+    [InlineData("{{ body.code }}", null, "\"0012\"")]
+    [InlineData("{{ body.tags }}", null, "[\"a\"]")]
+    [InlineData("1{{ count(body.tags) }}", null, "\"11\"")]
+    // Another content type sends the text as it's written.
+    [InlineData("{ \"ok\": true }", "text/plain", "\"{ \\u0022ok\\u0022: true }\"")]
+    public async Task Respond_sends_text_json_and_values(string body, string? contentType, string expected)
+    {
+        var reply = new WorkflowReply();
+        var settings = new JsonObject { ["body"] = body };
+        if (contentType is not null)
+            settings["contentType"] = contentType;
+        await RunAsync(Node("Respond", settings), ["Success"], s => s.AddSingleton(reply), Call());
+        Assert.Equal((200, expected), (reply.Status, reply.Body?.ToJsonString()));
+    }
+
+    [Theory]
+    [InlineData("Hi {{ name }}", "The item has no value named name, so it's empty in the answer. It has body, query, headers, method.")]
+    [InlineData("Hi {{ BODY.name }} on {{ today }}", null)]
+    public async Task Respond_says_which_names_the_item_doesnt_have(string body, string? message)
+    {
+        var ran = await RunAsync(Node("Respond", new JsonObject { ["body"] = body }), ["Success"], s => s.AddSingleton(new WorkflowReply()), Call());
+        Assert.Equal(message, ran.At("node").Message);
+    }
+
+    [Fact]
+    public void Responds_body_is_text_with_or_without_expressions()
+        => Assert.Equal("template", Types.Find("Respond")!.Settings.Single(s => s.Name == "body").Picks);
+
     // ---- Branch ----
 
     [Fact]

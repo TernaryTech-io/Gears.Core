@@ -33,6 +33,10 @@ public class RevisionsReviewTests
     }
 
     [Fact]
+    public void A_web_hook_says_it_sends_a_calls_body_query_headers_and_method()
+        => Assert.Equal(["body", "query", "headers", "method"], NodeHost.Standard.Find("WebHookTrigger")!.Sends!.Select(p => p.Key));
+
+    [Fact]
     public void A_node_type_that_doesnt_say_sends_nothing()
         => Assert.Null(NodeHost.Standard.Find("ManualTrigger")!.Sends);
 

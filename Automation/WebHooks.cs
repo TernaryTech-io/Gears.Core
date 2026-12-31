@@ -31,7 +31,7 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
     /// <summary>The largest body taken.</summary>
     public const int MaxBody = 1024 * 1024;
 
-    // Not passed on to the run.
+    // Not passed on to the run (nor is the header holding the trigger's secret).
     private static readonly HashSet<string> Private = new(StringComparer.OrdinalIgnoreCase) { "Authorization", "Cookie", "Proxy-Authorization" };
 
     /// <summary>Answers a call to <paramref name="path"/> in <paramref name="environment"/>.</summary>
@@ -57,7 +57,7 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
             throw new GearsException(GearsError.Unauthorized, reason);
         }
 
-        var values = Values(call);
+        var values = Values(call, hook.Settings);
         var trigger = $"Web hook {wanted}";
         switch (hook.Settings.Reply)
         {
@@ -97,7 +97,7 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
         {
             case HookCheck.Secret:
             {
-                var header = string.IsNullOrWhiteSpace(settings.Header) ? "X-Gears-Secret" : settings.Header.Trim();
+                var header = SecretHeader(settings);
                 var expected = SecretOf(project, environment, settings);
                 if (expected is null)
                     return $"The trigger's secret ({settings.Secret}) has no value in this environment's Vault.";
@@ -130,6 +130,10 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
         }
     }
 
+    /// <summary>The header holding the secret, for a trigger that checks one.</summary>
+    private static string SecretHeader(WebHookSettings settings)
+        => string.IsNullOrWhiteSpace(settings.Header) ? "X-Gears-Secret" : settings.Header.Trim();
+
     private string? SecretOf(GearsProject project, EnvironmentSlug environment, WebHookSettings settings)
         => string.IsNullOrWhiteSpace(settings.Secret) ? null : vault.Reveal(project, environment, settings.Secret.Trim()) is { Length: > 0 } value ? value : null;
 
@@ -139,9 +143,14 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
     private static string? Header(HookCall call, string name)
         => call.Headers.FirstOrDefault(h => string.Equals(h.Key, name, StringComparison.OrdinalIgnoreCase)).Value;
 
-    /// <summary>The run's values: the call's body (its JSON, or its text), query, headers (not the private ones) and method.</summary>
-    private static JsonObject Values(HookCall call)
+    /// <summary>
+    /// The run's values: the call's body (its JSON, or its text), query, headers and method. Not the
+    /// private headers, nor the one holding the trigger's secret: runs are kept with their values,
+    /// for anyone on the project to read.
+    /// </summary>
+    private static JsonObject Values(HookCall call, WebHookSettings settings)
     {
+        var secret = settings.Check == HookCheck.Secret ? SecretHeader(settings) : null;
         var text = Encoding.UTF8.GetString(call.Body);
         JsonNode? body = null;
         if (text.Length > 0)
@@ -153,7 +162,7 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
         {
             ["body"] = body,
             ["query"] = new JsonObject([.. call.Query.Select(q => KeyValuePair.Create(q.Key, (JsonNode?)JsonValue.Create(q.Value)))]),
-            ["headers"] = new JsonObject([.. call.Headers.Where(h => !Private.Contains(h.Key))
+            ["headers"] = new JsonObject([.. call.Headers.Where(h => !Private.Contains(h.Key) && !string.Equals(h.Key, secret, StringComparison.OrdinalIgnoreCase))
                 .Select(h => KeyValuePair.Create(h.Key.ToLowerInvariant(), (JsonNode?)JsonValue.Create(h.Value)))]),
             ["method"] = call.Method.ToUpperInvariant()
         };

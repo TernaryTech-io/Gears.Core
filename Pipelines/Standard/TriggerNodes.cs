@@ -116,10 +116,13 @@ public sealed class WebHookSettings
 /// on holds the call: <c>body</c> (its JSON, or its text), <c>query</c>, <c>headers</c> and
 /// <c>method</c>. The Gears server checks the call before the run starts.
 /// </summary>
-[NodeType("Web hook", Key = "WebHookTrigger", Category = "Triggers", Kind = NodeKind.Trigger,
+[NodeType("Web hook", Key = "WebHookTrigger", Category = "Triggers", Kind = NodeKind.Trigger, Sends = Example,
     Description = "Starts a run when another system calls its address, checked by a secret, a signature or an Api Key.")]
 public sealed class WebHookTriggerNode : Node<WebHookSettings>
 {
+    /// <summary>An example of the item it sends (<see cref="Automation.WebHooks"/>), for its node's window.</summary>
+    private const string Example = """{ "body": { "name": "Jordan Lee" }, "query": { "page": "1" }, "headers": { "content-type": "application/json" }, "method": "POST" }""";
+
     public override Task<NodeResult> RunAsync(NodeContext context) => Task.FromResult(Success());
 }
 
@@ -155,8 +158,8 @@ public sealed class RespondSettings
     [Display(Name = "Status", Description = "The HTTP status: 200, 201, 400…")]
     public int Status { get; set; } = 200;
 
-    [Picks(SettingPicks.Expression)]
-    [Display(Name = "Body", Description = "What to answer with: {{ }} expressions on the item's values. The item's values when it's empty.")]
+    [Picks(SettingPicks.Template)]
+    [Display(Name = "Body", Description = "What to answer with: text or JSON, with {{ }} for the item's values ({{ body.name }} for a web hook's). The item's values when it's empty.")]
     public string? Body { get; set; }
 
     [Display(Name = "Content type")]
@@ -177,20 +180,58 @@ public sealed class RespondNode(WorkflowReply? reply = null) : Node<RespondSetti
         if (reply is null)
             return Task.FromResult(Success("Nothing called this run, so there's nothing to answer."));
         JsonNode? body;
+        List<string> missing = [];
         try
         {
-            body = string.IsNullOrWhiteSpace(Settings.Body)
-                ? context.State.Values.DeepClone()
-                : JsonSerializer.SerializeToNode(Expressions.Expressions.Evaluate(Settings.Body, Correction.NamesOf(context.State)));
+            body = string.IsNullOrWhiteSpace(Settings.Body) ? context.State.Values.DeepClone() : BodyOf(Settings.Body, context.State, missing);
         }
         catch (ExpressionException e)
         {
             return Task.FromResult(Failure($"The body doesn't read: {e.Message}"));
         }
         return Task.FromResult(reply.TrySet(Settings.Status, body, Settings.ContentType)
-            ? Success()
+            ? Success(missing.Count == 0 ? null : Missing(missing, context.State))
             : Success("The call was answered already, by a Respond node before this one."));
     }
+
+    /// <summary>
+    /// The body worked out on the item. One expression alone gives its value; other text is text,
+    /// unless it's to be sent as JSON and is JSON itself: then it's sent as that, not as text in quotes.
+    /// </summary>
+    /// <param name="missing">Gets the names it reads that the item doesn't have.</param>
+    private JsonNode? BodyOf(string text, WorkState state, List<string> missing)
+    {
+        var names = Correction.NamesOf(state);
+        var value = Expressions.Expressions.Evaluate(text, name =>
+        {
+            var found = names(name);
+            if (found is null && name is not ("fields" or "shape") && ExpressionDates.Named(name) is null && !missing.Contains(name)
+                && !state.Values.Any(v => string.Equals(v.Key, name, StringComparison.OrdinalIgnoreCase)))
+                missing.Add(name);
+            return found;
+        });
+        if (value is string written && !Expressions.Expressions.IsOne(text)
+            && (string.IsNullOrWhiteSpace(Settings.ContentType) || Settings.ContentType.Contains("json", StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                var json = JsonNode.Parse(written);
+                // Values that only happen to read as a number or true (an order's 00 and 12) stay text.
+                if (json is JsonObject or JsonArray || !Expressions.Expressions.Has(text))
+                    return json;
+            }
+            catch (JsonException)
+            {
+                // Text, not JSON.
+            }
+        }
+        return Expressions.Expressions.ToJson(value);
+    }
+
+    /// <summary>Says which names the body reads that the item doesn't have, and what it has.</summary>
+    private static string Missing(List<string> names, WorkState state)
+        => $"The item has no value named {string.Join(" or ", names)}, so it's empty in the answer. "
+           + (state.Values.Count == 0 ? "It has no values." : $"It has {string.Join(", ", state.Values.Take(6).Select(v => v.Key))}{(state.Values.Count > 6 ? "…" : "")}.");
 }
 
 /// <summary>The File arrived, File changed and File missing triggers' settings: which files they're for.</summary>

@@ -38,6 +38,10 @@ public static class Expressions
     /// <summary>Whether text holds an expression: <c>{{</c>.</summary>
     public static bool Has(string? text) => text is not null && text.Contains("{{", StringComparison.Ordinal);
 
+    /// <summary>Whether <paramref name="text"/> is one expression alone, whose value <see cref="Evaluate(string, Func{string, object?})"/> gives as it is.</summary>
+    /// <exception cref="ExpressionException">It doesn't read.</exception>
+    public static bool IsOne(string text) => Read(text).Whole;
+
     /// <summary>
     /// Works out text with expressions: one expression alone gives its value as it is (a number, a
     /// list); otherwise the text with each expression's value in it.
