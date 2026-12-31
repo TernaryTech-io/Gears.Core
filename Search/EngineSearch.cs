@@ -27,6 +27,33 @@ namespace Gears.Search;
 public sealed record EngineTarget(string Kind, string Credential, string Prefix, ISearchEngine Engine, string Records, string Files, SearchCoverage? Covers = null)
 {
     /// <summary>
+    /// The engine the search pipeline among <paramref name="pipelines"/> names, made from
+    /// <paramref name="registry"/>'s connectors; null (with why, when there's one it can't make) when there's none.
+    /// </summary>
+    /// <param name="services">Where the connector's credentials come from.</param>
+    /// <param name="project">The project's slug, and <paramref name="environment"/> its environment's: they name the indexes.</param>
+    public static (EngineTarget? Target, string? Problem) Of(IEnumerable<PipelineDefinition> pipelines, ConnectorRegistry registry, IServiceProvider services,
+        string? project, string? environment)
+    {
+        var pipeline = pipelines.FirstOrDefault(d => d.Nodes.Any(n => n.Type == "SearchChangesTrigger") && d.Nodes.Any(n => n.Type == "IndexForSearch"));
+        if (pipeline?.Nodes.First(n => n.Type == "IndexForSearch") is not { } node)
+            return (null, null);
+        var settings = (IndexForSearchSettings)NodeTypeRegistry.ReadSettings(NodeHost.Standard.Find("IndexForSearch")!, node.Settings)!;
+        if (string.IsNullOrWhiteSpace(settings.Engine) || string.IsNullOrWhiteSpace(settings.Credential))
+            return (null, "The search pipeline's Index for search node names no engine or credential.");
+        try
+        {
+            return (new EngineTarget(settings.Engine, settings.Credential, settings.Prefix, registry.CreateSearchEngine(settings.Engine, null, settings.Credential, services),
+                SearchIndexNames.Alias(settings.Prefix, project, environment, SearchIndexKinds.Records),
+                SearchIndexNames.Alias(settings.Prefix, project, environment, SearchIndexKinds.Files), SearchCoverage.Of(pipeline)), null);
+        }
+        catch (Exception e) when (e is GearsException or InvalidOperationException)
+        {
+            return (null, e.Message);
+        }
+    }
+
+    /// <summary>
     /// Whether the engine's index has all of what a search of the plan asks for, and the engine can
     /// answer its criteria as the database would: the rest is the database search's.
     /// </summary>
@@ -155,23 +182,10 @@ public class SearchEngines(PipelineService pipelines, ProjectConnectors connecto
         string? problem = null;
         try
         {
-            var pipeline = (await pipelines.CommittedDefinitionsAsync(project, environment, token))
-                .FirstOrDefault(d => d.Nodes.Any(n => n.Type == "SearchChangesTrigger") && d.Nodes.Any(n => n.Type == "IndexForSearch"));
-            if (pipeline?.Nodes.First(n => n.Type == "IndexForSearch") is { } node)
-            {
-                var settings = (IndexForSearchSettings)NodeTypeRegistry.ReadSettings(NodeHost.Standard.Find("IndexForSearch")!, node.Settings)!;
-                if (string.IsNullOrWhiteSpace(settings.Engine) || string.IsNullOrWhiteSpace(settings.Credential))
-                    problem = "The search pipeline's Index for search node names no engine or credential.";
-                else
-                {
-                    var services = new ServiceCollection().AddSingleton(loggers)
-                        .AddSingleton<IConnectorCredentials>(new VaultCredentials(new Secrets(vault, project, environment))).BuildServiceProvider();
-                    var engine = connectors.ServerRegistry(project, environment).CreateSearchEngine(settings.Engine, null, settings.Credential, services);
-                    target = new EngineTarget(settings.Engine, settings.Credential, settings.Prefix, engine,
-                        SearchIndexNames.Alias(settings.Prefix, project.Slug, environment.Value, SearchIndexKinds.Records),
-                        SearchIndexNames.Alias(settings.Prefix, project.Slug, environment.Value, SearchIndexKinds.Files), SearchCoverage.Of(pipeline));
-                }
-            }
+            var services = new ServiceCollection().AddSingleton(loggers)
+                .AddSingleton<IConnectorCredentials>(new VaultCredentials(new Secrets(vault, project, environment))).BuildServiceProvider();
+            (target, problem) = EngineTarget.Of(await pipelines.CommittedDefinitionsAsync(project, environment, token), connectors.ServerRegistry(project, environment), services,
+                project.Slug, environment.Value);
         }
         catch (Exception e) when (e is GearsException or InvalidOperationException)
         {
@@ -194,7 +208,9 @@ public class SearchEngines(PipelineService pipelines, ProjectConnectors connecto
 /// read back through the database search (by id), so model access, the grants and the values are
 /// exactly the database's. A hit the database doesn't give the caller is left out.
 /// </summary>
-public sealed class EngineSearchProvider(DatabaseSearchProvider database, QueryService queries)
+/// <param name="database">The database search its hits are read back through.</param>
+/// <param name="queries">What turns a dataset's values into keys, for a model's records; none where only files are searched (a Worker).</param>
+public sealed class EngineSearchProvider(DatabaseSearchProvider database, QueryService? queries)
 {
     /// <summary>What it can do (SR5: typos, facets and highlights too).</summary>
     public static readonly SearchCapabilities Capabilities = new(Relevance: true, Fuzzy: true, FacetCounts: true, Highlights: true, Contents: false);
@@ -241,7 +257,7 @@ public sealed class EngineSearchProvider(DatabaseSearchProvider database, QueryS
             if (model is not null)
             {
                 var query = new QueryModel { Source = model.Name, Filter = Clone(filter) };
-                await queries.DatasetKeysAsync(scope.Project, query, scope.Environment, token);
+                await queries!.DatasetKeysAsync(scope.Project, query, scope.Environment, token);
                 filter = query.Filter!;
             }
             must.Add(Translate(filter, name => files ? FileField(name) : RecordField(model!, name)));
@@ -291,7 +307,7 @@ public sealed class EngineSearchProvider(DatabaseSearchProvider database, QueryS
     {
         if (counting.Count == 0 || found.Facets is not { } facets)
             return null;
-        var datasets = model is null ? [] : await queries.DatasetValuesAsync(scope.Project, model.Name, [.. counting.Select(c => c.Name)], scope.Environment, token);
+        var datasets = model is null ? [] : await queries!.DatasetValuesAsync(scope.Project, model.Name, [.. counting.Select(c => c.Name)], scope.Environment, token);
         List<SearchFacet> list = [];
         foreach (var facet in counting)
         {

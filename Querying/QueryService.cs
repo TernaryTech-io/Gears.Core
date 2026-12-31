@@ -214,7 +214,7 @@ public sealed class QueryService(ModelService models, ProjectWorkspace workspace
     }
 
     /// <summary>A key no record has: what a dataset value that isn't in the dataset becomes, so it matches nothing.</summary>
-    private const string NoRecord = "000000000000000000000000";
+    internal const string NoRecord = "000000000000000000000000";
 
     /// <summary>
     /// Runs a builder query on a source the caller describes rather than one of the schema's models

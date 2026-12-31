@@ -143,7 +143,7 @@ public sealed class WebHookSettings
     [Display(Name = "Algorithm", Description = "The signature's HMAC.")]
     public HookAlgorithm Algorithm { get; set; } = HookAlgorithm.Sha256;
 
-    [Display(Name = "Reply", Description = "When the caller is answered, and with what.")]
+    [Display(Name = "Reply", Description = "When the caller is answered, and with what. A step that fails with nothing on its Failure answers 500, unless the reply was at once or a Respond node already answered.")]
     public HookReply Reply { get; set; } = HookReply.WhenDone;
 
     [ShownWhen(nameof(Reply), HookReply.WhenDone, HookReply.AtOnce)]

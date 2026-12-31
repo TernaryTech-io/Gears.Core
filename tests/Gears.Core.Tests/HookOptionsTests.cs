@@ -96,6 +96,7 @@ public class HookOptionsTests
     {
         Assert.Empty(HookOptions.Problems(new WebHookSettings
         {
+            Check = HookCheck.ApiKey,
             AllowedOrigins = "https://shop.example.com, http://localhost:5173/, *", AllowedIps = "10.0.0.0/8, ::1", ResponseHeaders = [new NamedValue { Name = "X-Order" }]
         }));
         Assert.Equal(["secret", "allowedOrigins", "allowedOrigins", "allowedIps", "responseHeaders", "responseHeaders"], HookOptions.Problems(new WebHookSettings
@@ -103,6 +104,15 @@ public class HookOptionsTests
             Check = HookCheck.Secret, AllowedOrigins = "shop.example.com, https://shop.example.com/cart", AllowedIps = "10.0.0.0/40",
             ResponseHeaders = [new NamedValue { Name = "Set-Cookie" }, new NamedValue { Name = "A b" }]
         }).Select(p => p.Setting));
+    }
+
+    [Fact]
+    public void A_web_hook_with_no_authentication_is_warned_about()
+    {
+        var (setting, problem) = Assert.Single(HookOptions.Problems(new WebHookSettings { Path = "orders" }));
+        Assert.Equal("check", setting);
+        Assert.Contains("no authentication", problem);
+        Assert.Contains("runs as the service", problem);
     }
 
     [Theory]

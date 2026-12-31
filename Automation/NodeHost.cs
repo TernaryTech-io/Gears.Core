@@ -155,6 +155,8 @@ public sealed class NodeHost(ModelLibraries libraries, ProjectWorkspace workspac
         // The environment's catalog and storages, for the Storage nodes (a dry run's opens nothing for writing).
         if (root.GetService<EnvironmentCatalogs>() is { } catalogs)
             services.AddSingleton<IGearsStorages>(new EnvironmentStorages(catalogs, project, environment, !dryRun));
+        // The server's search, for the File search node: it only reads, so a dry run has it too.
+        services.AddSingleton<IGearsFileSearch>(new EnvironmentSearch(root, project, environment));
         var secrets = new EnvironmentSecrets(vault, project, environment);
         services.AddSingleton<IGearsSecrets>(secrets);
         // Connectors read their credentials (one Vault secret each, as JSON) through it.
@@ -272,6 +274,13 @@ public sealed class NodeHost(ModelLibraries libraries, ProjectWorkspace workspac
     private sealed class EnvironmentStorages(EnvironmentCatalogs catalogs, GearsProject project, EnvironmentSlug slug, bool write) : IGearsStorages
     {
         public Task<EnvironmentCatalog> OpenAsync(CancellationToken token = default) => catalogs.OpenAsync(project, slug, write, token);
+    }
+
+    /// <summary>An environment's search, by no one in particular: a run isn't a person, so no File Category grants limit it.</summary>
+    private sealed class EnvironmentSearch(IServiceProvider root, GearsProject project, EnvironmentSlug slug) : IGearsFileSearch
+    {
+        public Task<Search.SearchResult> SearchAsync(Search.SearchRequest request, CancellationToken token = default)
+            => root.GetRequiredService<Search.SearchService>().SearchAsync(project, slug, new Search.SearchCaller(null, null), request, token, Querying.QueryRunner.MaxRows);
     }
 
     /// <summary>An environment's Vault, as the HTTP request node reads it.</summary>

@@ -26,6 +26,8 @@ internal static partial class HookOptions
     /// <summary>What's wrong with a trigger's options, each by its setting's JSON name.</summary>
     public static IEnumerable<(string Setting, string Problem)> Problems(WebHookSettings settings)
     {
+        if (settings.Check == HookCheck.None)
+            yield return ("check", "It has no authentication, so anyone who has its address can run this workflow. It runs as the service, not as a user, so it can reach every file and record in the environment. Choose a Secret, a Signature or an API key.");
         if (settings.Check is HookCheck.Secret or HookCheck.Signature && string.IsNullOrWhiteSpace(settings.Secret))
             yield return ("secret", "Its Authentication needs a secret from the Vault: without one, every call is refused.");
         foreach (var origin in Items(settings.AllowedOrigins).Where(o => !IsOrigin(o)))

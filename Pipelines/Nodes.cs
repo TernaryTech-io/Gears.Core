@@ -157,6 +157,8 @@ public enum SettingPicks
     Credential,
     /// <summary>One of the values a connector's options source gives (<see cref="PicksAttribute.Source"/>): a bucket, a site, a folder.</summary>
     Option,
+    /// <summary>A search of the files: the search form's text, criteria, linked records and order, its values text or <c>{{ }}</c>.</summary>
+    FileSearch,
     /// <summary>One of the project's storages (<c>.gears/storage.json</c>), by name.</summary>
     Storage,
     /// <summary>A file type: a model marked as one, by name (Trigger-Models-Plan step 2).</summary>

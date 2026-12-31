@@ -196,6 +196,96 @@ public sealed class SearchNodeTests : IAsyncLifetime
 
     private IReadOnlyDictionary<string, JsonObject> Indexed(string alias) => _engine.Documents(alias);
 
+    /// <summary>A Worker with a search pipeline and one that finds files and tags each.</summary>
+    private PipelineRuntime Worker()
+    {
+        var search = Pipeline(SearchTakeMode.Changes);
+        search.Nodes.Insert(0, new NodeDefinition { Id = "when", Type = "SearchChangesTrigger" });
+        search.Connections.Insert(0, new NodeConnection { From = "when", To = "take" });
+        var tag = new PipelineDefinition
+        {
+            Name = "tag",
+            Nodes =
+            [
+                new NodeDefinition { Id = "find", Type = "FileSearch", Settings = (JsonObject)JsonNode.Parse("""{ "search": { "criteria": [{ "field": "FileName", "operator": "EndsWith", "value": "{{ ending }}" }] }, "eachFile": true }""")! },
+                new NodeDefinition { Id = "tag", Type = "SetTags", Settings = (JsonObject)JsonNode.Parse("""{ "tags": ["found"] }""")! }
+            ],
+            Connections = [new NodeConnection { From = "find", Output = FileSearchNode.FilesOutput, To = "tag" }]
+        };
+        Assert.DoesNotContain(PipelineChecks.Check(tag, Types), i => i.Severity == IssueSeverity.Error);
+        var services = new ServiceCollection()
+            .AddLogging().AddSingleton(new GearsDefinitions()).AddSingleton(_models).AddSingleton(_files).AddSingleton<ISearchQueue>(_queue).AddSingleton(_engine)
+            .AddSingleton<IConnectorCredentials>(new Credentials()).AddSingleton(ConnectorRegistry.FromAssemblies([typeof(SearchNodeTests).Assembly]))
+            .AddSingleton<IGearsStorages>(sp => new DefinedStorages(sp, _files.OpenStore, ConnectorRegistry.BuiltIn, () => null))
+            .AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Gears:Project"] = "shop", ["Gears:Environment"] = "development",
+                ["TernaryData:DataSources:Database:Provider"] = "Sqlite", ["TernaryData:DataSources:Database:ConnectionString"] = $"Data Source={_file}"
+            }).Build())
+            .AddSingleton(sp => new PipelineRuntime(new InMemoryWorkStore(), Types, [search, tag], sp))
+            .BuildServiceProvider();
+        return services.GetRequiredService<PipelineRuntime>();
+    }
+
+    private static async Task<(string? Message, string[] Names)> FindAsync(PipelineRuntime worker, string search)
+    {
+        var node = ActivatorUtilities.CreateInstance<FileSearchNode>(worker.Services);
+        ((INodeWithSettings)node).Use(System.Text.Json.JsonSerializer.Deserialize<FileSearchSettings>($$"""{ "search": {{search}} }""", PipelineJson.Options)!);
+        var state = WorkState.Of(new JsonObject());
+        var result = await node.RunAsync(new NodeContext(new WorkItem { Pipeline = "find", NodeId = "find" }, state, worker.Store, worker.Services,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, Token));
+        return (result.Message, [.. (state.Values["results"]?.AsArray() ?? []).Select(f => (string)f!["name"]!).Order(StringComparer.Ordinal)]);
+    }
+
+    [Fact]
+    public async Task A_worker_searches_the_files_as_the_server_does()
+    {
+        var ada = Customer("Ada Lovelace", "A-1");
+        var grace = Customer("Grace Hopper", "G-7");
+        var lease = await UploadAsync("lease.pdf", "contract", "signed");
+        var notes = await UploadAsync("notes.pdf", "contract");
+        await UploadAsync("memo.txt");
+        await _catalog.DeleteAsync((await UploadAsync("old lease.pdf", "contract")).Id, token: Token);
+        await _catalog.LinkAsync(lease.Id, "TestCustomer", ada.Id.ToString(), token: Token);
+        await _catalog.LinkAsync(notes.Id, "TestCustomer", grace.Id.ToString(), token: Token);
+        await _catalog.SetMetadataAsync(notes.Id, new Dictionary<string, string?> { ["author"] = "Grace Hopper" }, token: Token);
+        var worker = Worker();
+        const string database = "found by the database search.";
+
+        // The database's: text, tags, metadata, no file type, and the records files are linked to. Deleted files aren't found.
+        Assert.Equal(("1 file " + database, "lease.pdf"), One(await FindAsync(worker, """{ "text": "lease" }""")));
+        Assert.Equal(["lease.pdf", "notes.pdf"], (await FindAsync(worker, """{ "criteria": [{ "field": "Tags", "operator": "In", "values": ["contract"] }] }""")).Names);
+        Assert.Equal(["notes.pdf"], (await FindAsync(worker, """{ "criteria": [{ "field": "Metadata", "property": "author", "operator": "Contains", "value": "hopper" }] }""")).Names);
+        Assert.Equal(["lease.pdf", "memo.txt", "notes.pdf"], (await FindAsync(worker, """{ "criteria": [{ "field": "FileType", "operator": "Equals", "value": "Unclassified" }] }""")).Names);
+        Assert.Equal(["lease.pdf"], (await FindAsync(worker, """{ "linked": [{ "model": "TestCustomer", "criteria": [{ "field": "Name", "operator": "StartsWith", "value": "Ada" }] }] }""")).Names);
+        Assert.Equal(["lease.pdf", "notes.pdf"], (await FindAsync(worker, """{ "linked": [{ "model": "TestCustomer" }] }""")).Names);
+        Assert.Empty((await FindAsync(worker, """{ "linked": [{ "model": "TestCustomer", "criteria": [{ "field": "Name", "operator": "Equals", "value": "Nobody" }] }] }""")).Names);
+        Assert.Contains("no model Nothing", (await FindAsync(worker, """{ "linked": [{ "model": "Nothing" }] }""")).Message);
+        Assert.Contains("Nope", (await FindAsync(worker, """{ "linked": [{ "model": "TestCustomer", "criteria": [{ "field": "Nope", "operator": "Equals", "value": "a" }] }] }""")).Message);
+
+        // Once the files' index is built, the engine answers; the database again while it's down.
+        await RunAsync(SearchTakeMode.Rebuild);
+        Assert.Equal(("1 file found by TestSearch.", "lease.pdf"), One(await FindAsync(worker, """{ "text": "lease" }""")));
+        Assert.Equal(["lease.pdf"], (await FindAsync(worker, """{ "linked": [{ "model": "TestCustomer", "criteria": [{ "field": "AccountNumber", "operator": "Equals", "value": "A-1" }] }] }""")).Names);
+        _engine.Down = true;
+        Assert.Equal(($"1 file {database} {SearchService.EngineDownNotice}", "lease.pdf"), One(await FindAsync(worker, """{ "text": "lease" }""")));
+
+        static (string?, string) One((string? Message, string[] Names) found) => (found.Message, Assert.Single(found.Names));
+    }
+
+    [Fact]
+    public async Task A_pipeline_works_on_each_file_it_finds()
+    {
+        var lease = await UploadAsync("lease.pdf");
+        var memo = await UploadAsync("memo.txt");
+        var worker = Worker();
+        var run = await worker.StartAsync("tag", [new WorkSeed(WorkState.Of(new JsonObject { ["ending"] = ".pdf" }))], cancellation: Token);
+        await new WorkerHandle(worker.Worker(new WorkerSettings { BatchSize = 50 })).DrainAsync();
+        Assert.DoesNotContain(await worker.Store.GetRunItemsAsync(run.Id), i => i.Status == WorkStatus.Failed);
+        Assert.Equal(["found"], (await _catalog.GetFileAsync(lease.Id, Token))!.Tags);
+        Assert.Empty((await _catalog.GetFileAsync(memo.Id, Token))!.Tags);
+    }
+
     [Fact]
     public async Task Unclassified_in_the_file_types_is_the_files_without_one()
     {

@@ -169,13 +169,13 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
                         Location = reply.Location, AsText = reply.AsText, Headers = headers,
                         File = reply.File is { } file ? await OpenAsync(project, environment, file, token) : null
                     };
-                return (run.Status == "Failed" ? Failed(run) : new HookAnswer(204, null)) with { Headers = headers };
+                return (Failure(run, hook.Workflow) ?? new HookAnswer(204, null)) with { Headers = headers };
             }
             default:
             {
                 var run = await runner.RunAsync(project, environment, null, hook.Workflow, values, trigger, hook.Node.Id, null, token);
-                if (run.Status == "Failed")
-                    return Failed(run) with { Headers = headers };
+                if (Failure(run, hook.Workflow) is { } failed)
+                    return failed with { Headers = headers };
                 var last = run.Trace?.LastOrDefault(t => t.Items.Count > 0)?.Items[0].State["values"] as JsonObject ?? [];
                 try
                 {
@@ -306,7 +306,19 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
             ValuePaths.Set(values, settings.FileField!.Trim(), first.DeepClone());
     }
 
-    private static HookAnswer Failed(WorkflowRunInfo run) => new(500, new JsonObject { ["error"] = run.Error ?? "The run failed.", ["runId"] = run.Id });
+    /// <summary>
+    /// The answer to a call whose run went wrong: the run failed, or a step of it did with nothing on
+    /// its Failure to take it from there (the run itself carries on without that item, but the caller
+    /// has to know). Null when all went well.
+    /// </summary>
+    private static HookAnswer? Failure(WorkflowRunInfo run, PipelineDefinition workflow)
+    {
+        var step = (run.Trace ?? []).SelectMany(t => t.Outcomes.Select(o => (t.Node, Outcome: o)))
+            .FirstOrDefault(s => s.Outcome.Outcome == nameof(NodeOutcome.Failure) && !workflow.From(s.Node, s.Outcome.Output ?? nameof(NodeOutcome.Failure)).Any());
+        return run.Status == "Failed" || step.Outcome is not null
+            ? new HookAnswer(500, new JsonObject { ["error"] = run.Error ?? step.Outcome?.Message ?? "The run failed.", ["runId"] = run.Id })
+            : null;
+    }
 
     /// <summary>Why a call is refused: for the log, and what the caller is told (nothing of how the trigger or the Vault is set up).</summary>
     private sealed record Refusal(string Reason, string Told)
