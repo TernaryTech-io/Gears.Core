@@ -60,7 +60,7 @@ public sealed record HookAnswer(int Status, JsonNode? Body, string ContentType =
 /// (<see cref="HookOptions"/>) say who may call, what the answer holds, and whether files are taken.
 /// </summary>
 public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, ProjectVault vault, ApiKeyService keys, EnvironmentService environments,
-    EnvironmentCatalogs catalogs, ILogger<WebHooks> log)
+    EnvironmentCatalogs catalogs, HookListeners listeners, ILogger<WebHooks> log)
 {
     /// <summary>The largest body taken.</summary>
     public const int MaxBody = 1024 * 1024;
@@ -91,6 +91,87 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
             .Select(x => (x.Workflow, x.Node, Settings: (WebHookSettings)NodeTypeRegistry.ReadSettings(NodeHost.Standard.Find("WebHookTrigger")!, x.Node.Settings)))
             .Where(x => string.Equals(Trim(x.Settings.Path ?? ""), wanted, StringComparison.OrdinalIgnoreCase))
             .ToList();
+        return await AnswerAsync(project, environment, wanted, found, call, null, token);
+    }
+
+    /// <summary>
+    /// Answers a call to the test address of a trigger that's listening (<see cref="HookListeners"/>):
+    /// checked, run and answered as a real one is, on Development, with the workflow as it was drawn.
+    /// Only a call that passes the trigger's checks is taken; it goes on listening after another.
+    /// </summary>
+    /// <exception cref="GearsException">Nothing listens there (404), or as a real call is refused.</exception>
+    public async Task<HookAnswer> TestAsync(string listenToken, string path, HookCall call, CancellationToken token = default)
+    {
+        const string nothing = "Nothing is listening here. Press Listen on the Web hook trigger, then call the address it gives.";
+        var listening = listeners.Find(listenToken) ?? throw new GearsException(GearsError.NotFound, nothing);
+        if (!string.Equals(Trim(path), listening.Path, StringComparison.OrdinalIgnoreCase))
+        {
+            listening.Refused($"It was made to {(Trim(path) is { Length: > 0 } made ? made : "no path")}, and the trigger's path is {listening.Path}.");
+            throw new GearsException(GearsError.NotFound, nothing);
+        }
+        var test = new TestCall(listening);
+        try
+        {
+            var answer = await AnswerAsync(listening.Project, EnvironmentSlug.Development, listening.Path,
+                [(listening.Workflow, listening.Node, listening.Settings)], call, test, token);
+            if (test.Taken)
+                listening.Answered(answer);
+            return answer;
+        }
+        catch (Exception e)
+        {
+            var reason = test.Reason ?? e switch
+            {
+                GearsException => e.Message,
+                OperationCanceledException => "The caller hung up before it was answered.",
+                _ => "The call couldn't be answered."
+            };
+            if (test.Taken)
+                listening.Failed(reason);
+            else if (!test.Late)
+                listening.Refused(reason);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Listens for one test call to the workflow's Web hook trigger <paramref name="nodeId"/>, for the
+    /// workflow as it's drawn. Its problems are said now, rather than to the caller.
+    /// </summary>
+    /// <exception cref="GearsException">It isn't a Web hook trigger, the workflow can't run, or the project has too many waiting.</exception>
+    public HookListenInfo Listen(GearsProject project, GearsUser user, PipelineDefinition workflow, string nodeId)
+    {
+        runner.Check(project, EnvironmentSlug.Development, workflow);
+        return listeners.Listen(project, user, workflow, nodeId);
+    }
+
+    /// <summary>A call to a test address, and how far it came.</summary>
+    private sealed class TestCall(HookListening listening)
+    {
+        public HookListening Listening { get; } = listening;
+
+        /// <summary>It's the one call listened for.</summary>
+        public bool Taken { get; private set; }
+
+        /// <summary>Another was taken while this one was checked.</summary>
+        public bool Late { get; private set; }
+
+        /// <summary>Why it was refused, which the caller isn't told.</summary>
+        public string? Reason { get; set; }
+
+        public bool Take(JsonObject values)
+        {
+            Taken = Listening.Take(values);
+            Late = !Taken;
+            return Taken;
+        }
+    }
+
+    /// <summary>Answers a call to the first of the triggers at its path that takes it.</summary>
+    /// <param name="test">The test call it is; null for a real one.</param>
+    private async Task<HookAnswer> AnswerAsync(GearsProject project, EnvironmentSlug environment, string wanted,
+        List<(PipelineDefinition Workflow, NodeDefinition Node, WebHookSettings Settings)> found, HookCall call, TestCall? test, CancellationToken token)
+    {
         // A browser asking whether another site's page may call: answered for the method it asks about.
         var preflight = string.Equals(call.Method, "OPTIONS", StringComparison.OrdinalIgnoreCase) ? Header(call, "Access-Control-Request-Method") : null;
         if (preflight is not null && found.FirstOrDefault(x => Takes(x.Settings, preflight) && !string.IsNullOrWhiteSpace(x.Settings.AllowedOrigins)) is { Workflow: not null } asked)
@@ -111,6 +192,8 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
         void Refuse(Refusal refused, GearsError error = GearsError.Unauthorized)
         {
             log.LogWarning("A call to the web hook {Path} in {Project} ({Environment}) was refused: {Reason}", wanted, project.Slug, environment.Value, refused.Reason);
+            if (test is not null)
+                test.Reason = refused.Reason;
             throw new GearsException(error, refused.Told);
         }
         var settings = hook.Settings;
@@ -129,13 +212,22 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
             Refuse(unsigned);
 
         var values = Values(call, settings, takesFiles ? null : content);
+        if (test?.Take(values) == false)
+            throw new GearsException(GearsError.NotFound, "Another call was taken first. Press Listen again for the next one.");
         if (takesFiles)
             await TakeFilesAsync(project, environment, hook.Workflow.Name, wanted, settings, call.ContentType!, Header(call, "Content-Disposition"), content, values, token);
         var names = Expressions.Expressions.NamesOf(values);
         var headers = HookOptions.Headers(settings, names, problem => log.LogWarning("The web hook {Path} in {Project} left a response header out: {Problem}", wanted, project.Slug, problem));
         if (headers.Count > 0 && Header(call, "Origin") is not null && !string.IsNullOrWhiteSpace(settings.AllowedOrigins))
             call.AllowBrowser?.Invoke("Access-Control-Expose-Headers", string.Join(", ", headers.Keys));
-        var trigger = $"Web hook {wanted}";
+        test?.Listening.Starts(values);
+        var trigger = test is null ? $"Web hook {wanted}" : $"Web hook {wanted} (test)";
+        async Task<WorkflowRunInfo> RunAsync(WorkflowReply? reply, CancellationToken stop)
+        {
+            var run = await runner.RunAsync(project, environment, test?.Listening.User, hook.Workflow, values, trigger, hook.Node.Id, reply, stop);
+            test?.Listening.Ran(run);
+            return run;
+        }
         switch (settings.Reply)
         {
             case HookReply.AtOnce:
@@ -154,15 +246,22 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
                 // Its own run, after the call is answered; its errors are in the run.
                 _ = Task.Run(async () =>
                 {
-                    try { await runner.RunAsync(project, environment, null, hook.Workflow, values, trigger, hook.Node.Id, null, CancellationToken.None); }
-                    catch (Exception e) { log.LogWarning(e, "The web hook {Path}'s run couldn't start.", wanted); }
+                    try
+                    {
+                        await RunAsync(null, CancellationToken.None);
+                    }
+                    catch (Exception e)
+                    {
+                        log.LogWarning(e, "The web hook {Path}'s run couldn't start.", wanted);
+                        test?.Listening.Failed(e is GearsException ? e.Message : "The run couldn't start.");
+                    }
                 }, CancellationToken.None);
                 return answer;
             }
             case HookReply.RespondNode:
             {
                 var reply = new WorkflowReply();
-                var run = await runner.RunAsync(project, environment, null, hook.Workflow, values, trigger, hook.Node.Id, reply, token);
+                var run = await RunAsync(reply, token);
                 if (reply.Status is { } status)
                     return new HookAnswer(status, reply.Body, reply.ContentType)
                     {
@@ -173,7 +272,7 @@ public sealed class WebHooks(WorkflowService workflows, WorkflowRunner runner, P
             }
             default:
             {
-                var run = await runner.RunAsync(project, environment, null, hook.Workflow, values, trigger, hook.Node.Id, null, token);
+                var run = await RunAsync(null, token);
                 if (Failure(run, hook.Workflow) is { } failed)
                     return failed with { Headers = headers };
                 var last = run.Trace?.LastOrDefault(t => t.Items.Count > 0)?.Items[0].State["values"] as JsonObject ?? [];
