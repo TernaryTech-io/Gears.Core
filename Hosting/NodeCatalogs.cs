@@ -15,7 +15,7 @@ namespace Gears.Hosting;
 /// <c>Kind</c>: its "Add a next step" list (<see cref="NodeKind"/>); null from a Worker built before kinds.
 /// <c>Standard</c>: one of Gears' own (in Gears.Core), which needs no Worker build to be offered.
 /// <c>Package</c>: the node package it's from, in the palette.
-/// <c>WorkerOnly</c>: it runs only in the Worker (the Code node): not in workflows, nor with Execute step.
+/// <c>WorkerOnly</c>: it runs only in the Worker (the Code node): not in workflows, nor with Execute step. <c>Usage</c> says it, and the reverse.
 /// <c>Connector</c>: the key of the connector it's part of; null for none.
 /// <c>OnServer</c>: an installed connector's that the server runs, so workflows have it too.
 /// </remarks>
@@ -23,6 +23,15 @@ public sealed record NodeTypeInfo(string Key, string Name, string? Category, str
     IReadOnlyList<string> Outputs, IReadOnlyList<NodeSettingField> Settings, string? Assembly, string? OutputsFrom = null,
     string? Kind = null, bool Standard = false, string? Package = null, bool WorkerOnly = false, string? Connector = null, bool OnServer = false)
 {
+    private readonly string? _usage;
+
+    /// <summary>Where it's of use (<see cref="NodeUsage"/>): Any, Pipeline or Workflow; from a Worker built before it, what <c>WorkerOnly</c> says.</summary>
+    public string Usage
+    {
+        get => _usage ?? (WorkerOnly ? nameof(NodeUsage.Pipeline) : nameof(NodeUsage.Any));
+        init => _usage = value;
+    }
+
     /// <summary>For a trigger: an example of the item it sends (<see cref="NodeTypeAttribute.Sends"/>); null when it doesn't say, or from a Worker built before it.</summary>
     public System.Text.Json.Nodes.JsonObject? Sends { get; init; }
 
@@ -31,6 +40,7 @@ public sealed record NodeTypeInfo(string Key, string Name, string? Category, str
         => new(t.Key, t.Name, t.Category, t.Description, t.Gather.ToString(), t.ChangesShape, t.Outputs, t.Settings,
             t.Type.Assembly.GetName().Name, t.OutputsFrom, t.Kind.ToString(), standard, WorkerOnly: t.WorkerOnly, Connector: t.Connector)
         {
+            Usage = t.Usage.ToString(),
             Sends = (System.Text.Json.Nodes.JsonObject?)t.Sends?.DeepClone()
         };
 }

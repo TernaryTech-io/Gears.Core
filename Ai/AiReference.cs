@@ -570,6 +570,8 @@ public static class AiReference
         text.Append('\n');
         if (node.WorkerOnly)
             text.Append("It runs only in pipelines, not in workflows.\n");
+        else if (node.Usage == nameof(Pipelines.NodeUsage.Workflow))
+            text.Append("It runs only in workflows, not in pipelines.\n");
         text.Append("Outputs: ").AppendJoin(", ", node.Outputs).Append('\n');
         if (node.Settings.Count > 0)
         {

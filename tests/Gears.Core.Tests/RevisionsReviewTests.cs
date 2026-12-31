@@ -37,6 +37,36 @@ public class RevisionsReviewTests
         => Assert.Equal(["body", "query", "headers", "method"], NodeHost.Standard.Find("WebHookTrigger")!.Sends!.Select(p => p.Key));
 
     [Fact]
+    public void Triggers_the_server_fires_only_for_workflows_and_Respond_are_for_workflows_only()
+    {
+        string[] Of(string usage) => [.. NodeCatalogs.Standard.Where(t => t.Usage == usage).Select(t => t.Key).Order(StringComparer.Ordinal)];
+
+        Assert.Equal(["FileArrivedTrigger", "FileChangedTrigger", "FileMissingTrigger", "RecordChangedTrigger", "Respond", "WebHookTrigger"], Of("Workflow"));
+        Assert.Equal(["Code", "FinishSearchRebuild", "IndexForSearch", "ReadFilesForSearch", "ReadRecordsForSearch", "SearchChangesTrigger", "TakeSearchChanges"], Of("Pipeline"));
+        Assert.All(NodeCatalogs.Standard, t => Assert.Equal(t.Usage == "Pipeline", t.WorkerOnly));
+        // What starts pipelines too.
+        Assert.All(new[] { "ManualTrigger", "ScheduleTrigger", "PageActionTrigger", "ExplorerActionTrigger" }, k => Assert.Contains(k, Of("Any")));
+    }
+
+    [Theory]
+    [InlineData("true", "Pipeline")]
+    [InlineData("false", "Any")]
+    public void A_node_type_from_a_Worker_built_before_usage_says_it_by_worker_only(string workerOnly, string usage)
+    {
+        var json = $$"""{ "key": "Stamp", "name": "Stamp", "gather": "Item", "outputs": [], "settings": [], "workerOnly": {{workerOnly}} }""";
+        Assert.Equal(usage, JsonSerializer.Deserialize<NodeTypeInfo>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Usage);
+    }
+
+    [Fact]
+    public void WorkerOnly_in_a_developers_node_still_means_pipelines_only()
+    {
+#pragma warning disable CS0618 // The old way to say it, which packages already built use.
+        var attribute = new Gears.Pipelines.NodeTypeAttribute("Old") { WorkerOnly = true };
+#pragma warning restore CS0618
+        Assert.Equal(Gears.Pipelines.NodeUsage.Pipeline, attribute.Usage);
+    }
+
+    [Fact]
     public void A_node_type_that_doesnt_say_sends_nothing()
         => Assert.Null(NodeHost.Standard.Find("ManualTrigger")!.Sends);
 

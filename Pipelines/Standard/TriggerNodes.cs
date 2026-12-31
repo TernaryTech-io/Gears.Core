@@ -116,7 +116,7 @@ public sealed class WebHookSettings
 /// on holds the call: <c>body</c> (its JSON, or its text), <c>query</c>, <c>headers</c> and
 /// <c>method</c>. The Gears server checks the call before the run starts.
 /// </summary>
-[NodeType("Web hook", Key = "WebHookTrigger", Category = "Triggers", Kind = NodeKind.Trigger, Sends = Example,
+[NodeType("Web hook", Key = "WebHookTrigger", Category = "Triggers", Kind = NodeKind.Trigger, Usage = NodeUsage.Workflow, Sends = Example,
     Description = "Starts a run when another system calls its address, checked by a secret, a signature or an Api Key.")]
 public sealed class WebHookTriggerNode : Node<WebHookSettings>
 {
@@ -171,7 +171,7 @@ public sealed class RespondSettings
 /// with a status and a body worked out from the item. Only the first one reached answers; the
 /// item goes on either way. In a run nothing called, it does nothing.
 /// </summary>
-[NodeType("Respond", Key = "Respond", Category = "Core", Kind = NodeKind.Core,
+[NodeType("Respond", Key = "Respond", Category = "Core", Kind = NodeKind.Core, Usage = NodeUsage.Workflow,
     Description = "Answers the web hook call that started the workflow: a status, and a body from the item.")]
 public sealed class RespondNode(WorkflowReply? reply = null) : Node<RespondSettings>
 {
@@ -274,7 +274,7 @@ internal static class FileTriggerItems
 /// after it was Missing. The item it sends on holds <c>file</c>: its id, name, size, storage,
 /// path, data source, what happened (<c>event</c>), and who did it.
 /// </summary>
-[NodeType("File arrived", Key = "FileArrivedTrigger", Category = "Triggers", Kind = NodeKind.Trigger, Sends = FileTriggerItems.Arrived,
+[NodeType("File arrived", Key = "FileArrivedTrigger", Category = "Triggers", Kind = NodeKind.Trigger, Usage = NodeUsage.Workflow, Sends = FileTriggerItems.Arrived,
     Description = "Starts a run when a file is uploaded, or a scan finds one, by its name, data source, storage or folder.")]
 public sealed class FileArrivedTriggerNode : Node<FileEventSettings>
 {
@@ -285,7 +285,7 @@ public sealed class FileArrivedTriggerNode : Node<FileEventSettings>
 /// Timers &amp; Triggers: a file's content changed: replaced through Gears, or changed outside it
 /// (a scan found it). Renames, moves, tags and metadata don't start it. The item holds <c>file</c>, as File arrived's does.
 /// </summary>
-[NodeType("File changed", Key = "FileChangedTrigger", Category = "Triggers", Kind = NodeKind.Trigger, Sends = FileTriggerItems.Changed,
+[NodeType("File changed", Key = "FileChangedTrigger", Category = "Triggers", Kind = NodeKind.Trigger, Usage = NodeUsage.Workflow, Sends = FileTriggerItems.Changed,
     Description = "Starts a run when a file's content changes, through Gears or outside it, by its name, storage or folder.")]
 public sealed class FileChangedTriggerNode : Node<FileEventSettings>
 {
@@ -296,7 +296,7 @@ public sealed class FileChangedTriggerNode : Node<FileEventSettings>
 /// Timers &amp; Triggers: a scan found that a file is gone from its storage: it's Missing in the
 /// catalog. The item holds <c>file</c>, as File arrived's does.
 /// </summary>
-[NodeType("File missing", Key = "FileMissingTrigger", Category = "Triggers", Kind = NodeKind.Trigger, Sends = FileTriggerItems.Missing,
+[NodeType("File missing", Key = "FileMissingTrigger", Category = "Triggers", Kind = NodeKind.Trigger, Usage = NodeUsage.Workflow, Sends = FileTriggerItems.Missing,
     Description = "Starts a run when a scan finds a file gone from its storage, by its name, storage or folder.")]
 public sealed class FileMissingTriggerNode : Node<FileEventSettings>
 {
@@ -323,7 +323,7 @@ public sealed class RecordChangedSettings
 /// sends on holds <c>model</c>, <c>change</c>, <c>ids</c> and, for Gears' own writes, <c>records</c>.
 /// </summary>
 /// <remarks>Writes made inside the app's own code come later, with a save hook in Gears.Data.</remarks>
-[NodeType("Record changed", Key = "RecordChangedTrigger", Category = "Triggers", Kind = NodeKind.Trigger,
+[NodeType("Record changed", Key = "RecordChangedTrigger", Category = "Triggers", Kind = NodeKind.Trigger, Usage = NodeUsage.Workflow,
     Description = "Starts a run when a model's records are created, updated or deleted through the app's API or by a workflow.")]
 public sealed class RecordChangedTriggerNode : Node<RecordChangedSettings>
 {

@@ -41,16 +41,35 @@ public sealed class NodeTypeAttribute(string name) : Attribute
     public NodeGather Gather { get; set; } = NodeGather.Item;
 
     /// <summary>
-    /// It runs only in the Worker (the Code node, whose C# is built into it): not in workflows on
-    /// the server, and not with Execute step.
+    /// Where it's of use: in pipelines, in workflows, or in both. The canvas offers it only there.
+    /// One for pipelines only runs in the Worker, so not with Execute step either.
     /// </summary>
-    public bool WorkerOnly { get; set; }
+    public NodeUsage Usage { get; set; } = NodeUsage.Any;
+
+    /// <summary>It runs only in the Worker: <see cref="Usage"/> says so now.</summary>
+    [Obsolete("Use Usage = NodeUsage.Pipeline.")]
+    public bool WorkerOnly
+    {
+        get => Usage == NodeUsage.Pipeline;
+        set => Usage = value ? NodeUsage.Pipeline : NodeUsage.Any;
+    }
 
     /// <summary>
     /// For a trigger: an example of the item it starts a run with, as a JSON object, which the
     /// node's window shows (its fields) and fills Starting values with, to test the steps after it.
     /// </summary>
     public string? Sends { get; set; }
+}
+
+/// <summary>Where a node type is of use (<see cref="NodeTypeAttribute.Usage"/>).</summary>
+public enum NodeUsage
+{
+    /// <summary>In pipelines and workflows.</summary>
+    Any,
+    /// <summary>In pipelines only: it needs the Worker (the Code node, whose C# is built into it).</summary>
+    Pipeline,
+    /// <summary>In workflows only: a trigger the server fires only for them (a web hook, a file, a record), or an answer to the call that started one.</summary>
+    Workflow
 }
 
 /// <summary>The kinds of node the canvas's (+) offers, as "Add a next step".</summary>
@@ -320,8 +339,11 @@ public sealed record NodeTypeDescriptor(
     IReadOnlyList<string> Outputs, Type Type, Type SettingsType, IReadOnlyList<NodeSettingField> Settings,
     NodeGather Gather = NodeGather.Item, string? OutputsFrom = null, NodeKind Kind = NodeKind.App)
 {
-    /// <summary>It runs only in the Worker (<see cref="NodeTypeAttribute.WorkerOnly"/>).</summary>
-    public bool WorkerOnly { get; init; }
+    /// <summary>Where it's of use (<see cref="NodeTypeAttribute.Usage"/>).</summary>
+    public NodeUsage Usage { get; init; }
+
+    /// <summary>It runs only in the Worker: it's for pipelines only.</summary>
+    public bool WorkerOnly => Usage == NodeUsage.Pipeline;
 
     /// <summary>The key of the connector it's part of (<see cref="Connectors.GearsConnectorAttribute"/> on its assembly); null for none.</summary>
     public string? Connector { get; init; }
@@ -391,7 +413,7 @@ public sealed class NodeTypeRegistry
         var descriptor = new NodeTypeDescriptor(key, attribute.Name, attribute.Category, attribute.Description,
             attribute.ChangesShape, outputs, type, settingsType, FieldsOf(settingsType), gather, outputsFrom, attribute.Kind)
         {
-            WorkerOnly = attribute.WorkerOnly,
+            Usage = attribute.Usage,
             Connector = type.Assembly.GetCustomAttribute<Connectors.GearsConnectorAttribute>()?.Key,
             Sends = attribute.Sends is { } sends
                 ? JsonNode.Parse(sends) as JsonObject ?? throw new ArgumentException($"{type.Name}'s Sends must be a JSON object.", nameof(type))
