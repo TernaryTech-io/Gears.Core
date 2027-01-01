@@ -203,4 +203,106 @@ public sealed class DataSourceNodeTests : IAsyncLifetime
         Assert.Equal(["Opened in 2026"], _kept.States.Where(s => s.Model == "Note").Select(s => (string?)s.Values["Text"]));
         Assert.All(_kept.States, s => Assert.Null(s.Source)); // no Project Database copy: nothing stored
     }
+
+    private static PipelineDefinition TableOf(JsonObject settings) => new()
+    {
+        Name = $"table-{Guid.NewGuid():N}"[..20],
+        Nodes =
+        [
+            new NodeDefinition { Id = "read", Type = "ExtractTable", Settings = settings },
+            new NodeDefinition { Id = "keep", Type = "KeepStates", Settings = new JsonObject { ["model"] = "row" } },
+            new NodeDefinition { Id = "done", Type = "KeepStates", Settings = new JsonObject { ["model"] = "done" } }
+        ],
+        Connections = [new NodeConnection { From = "read", Output = "Records", To = "keep" }, new NodeConnection { From = "read", To = "done" }]
+    };
+
+    private List<JsonObject> Kept(string model) => [.. _kept.States.Where(s => s.Model == model).Select(s => s.Values)];
+
+    [Fact]
+    public async Task Extract_Table_reads_a_csv_file_out_of_Records_in_batches_and_up_to_Max_rows()
+    {
+        // Five rows; the second's balance doesn't read.
+        _files.Add("customers.csv", Encoding.UTF8.GetBytes("Name;Account;Balance;Since\nA1;1;1,5;\nA2;2;lots;\nA3;3;3;\nA4;4;4;\nA5;5;5;\n"), "Customer List");
+        var models = _services.GetRequiredService<GearsModels>();
+        var customer = models.Get(nameof(TestCustomer));
+
+        // Batches of two, and the last, smaller one. The one table the source has is read without naming it.
+        var pipeline = TableOf(new JsonObject { ["source"] = "Customer List", ["batchSize"] = 2 });
+        Assert.Empty(PipelineChecks.Check(pipeline, Types));
+        var (run, _) = await RunAsync(pipeline);
+        Assert.Equal(RunStatus.Completed, run.Status);
+        Assert.Equal(["A1", "A2", "A3", "A4", "A5"], Kept("row").Select(v => (string?)v["Name"]).Order());
+        Assert.Equal(4, models.Query(customer).Count());
+        Assert.Equal(nameof(TestCustomer), _kept.States.Single(s => (string?)s.Values["Name"] == "A1").Source!.Type);
+        Assert.StartsWith("NeedsReview", (string?)_kept.States.Single(s => (string?)s.Values["Name"] == "A2").Fields!["Balance"]);
+        // What started it goes on once, out of Success, with what was read.
+        var read = Assert.Single(Kept("done"))["read"]!;
+        Assert.Equal("""{"table":"CustomerRow","file":"customers.csv","rows":5,"stored":4,"needReview":1}""", read.ToJsonString());
+
+        // Max rows counts while Read all rows is off, and only then.
+        foreach (var (all, rows) in new[] { (false, 3), (true, 5) })
+        {
+            _kept.States.Clear();
+            await RunAsync(TableOf(new JsonObject { ["source"] = "Customer List", ["model"] = "CustomerRow", ["batchSize"] = 2, ["readAllRows"] = all, ["maxRows"] = 3 }));
+            Assert.Equal(rows, Kept("row").Count);
+            Assert.Equal(rows, (int)Assert.Single(Kept("done"))["read"]!["rows"]!);
+        }
+    }
+
+    [Fact]
+    public async Task Extract_Table_reads_one_sheet_of_a_workbook()
+    {
+        using (var workbook = new XLWorkbook())
+        {
+            var branches = workbook.AddWorksheet("Branches");
+            branches.Cell(1, 1).Value = "City"; branches.Cell(1, 2).Value = "Staff";
+            branches.Cell(2, 1).Value = "Austin"; branches.Cell(2, 2).Value = 12;
+            var notes = workbook.AddWorksheet("Notes");
+            notes.Cell(1, 1).Value = "Text";
+            notes.Cell(2, 1).Value = "Opened in 2026";
+            using var content = new MemoryStream();
+            workbook.SaveAs(content);
+            _files.Add("branches.xlsx", content.ToArray(), "Branch Book");
+        }
+        await RunAsync(TableOf(new JsonObject { ["source"] = "Branch Book", ["model"] = "Note" }));
+        Assert.Equal("Opened in 2026", (string?)Assert.Single(Kept("row"))["Text"]);
+    }
+
+    [Theory]
+    [InlineData("""{ }""", "Pick the data source to read.")]
+    [InlineData("""{ "source": "Gone" }""", "There's no data source Gone in this build.")]
+    [InlineData("""{ "source": "Branch Book" }""", "Pick which of Branch Book's models to read.")]
+    [InlineData("""{ "source": "Branch Book", "model": "Gone" }""", "Branch Book has no model Gone in this build.")]
+    [InlineData("""{ "source": "Branch Book", "model": "Note" }""", "Branch Book has no file in this environment's File Storage. Upload one on its External Data Sources page.")]
+    [InlineData("""{ "source": "Branch Book", "model": "Note", "file": "may.xlsx" }""", "There's no file may.xlsx in this environment's File Storage.")]
+    [InlineData("""{ "source": "Branch Book", "model": "Note", "batchSize": 0 }""", "Batch size is 0: it must be from 1 to 10,000.")]
+    [InlineData("""{ "source": "Branch Book", "model": "Note", "readAllRows": false, "maxRows": 0 }""", "Max rows is 0: it must be at least 1. Turn on Read all rows to read them all.")]
+    public async Task Extract_Table_says_what_stops_it(string settings, string message)
+    {
+        var pipeline = TableOf((JsonObject)JsonNode.Parse(settings)!);
+        var runtime = new PipelineRuntime(new InMemoryWorkStore(), Types, [pipeline], _services);
+        var run = await runtime.StartAsync(pipeline.Name, [new WorkSeed(WorkState.Of([]), null)]);
+        var worker = runtime.Worker(new WorkerSettings());
+        while (await worker.RunOnceAsync() > 0) { }
+        var item = Assert.Single(await runtime.Store.GetRunItemsAsync(run.Id));
+        Assert.Equal((WorkStatus.Failed, message), (item.Status, item.Message));
+    }
+
+    [Fact]
+    public void Extract_Table_picks_one_model_and_shows_Max_rows_while_Read_all_rows_is_off()
+    {
+        var types = Gears.Hosting.NodeCatalogs.Standard.ToDictionary(t => t.Key);
+        var table = types["ExtractTable"];
+        Assert.Equal(["source", "model", "file", "batchSize", "readAllRows", "maxRows"], table.Settings.Select(s => s.Name));
+        var settings = table.Settings.ToDictionary(s => s.Name);
+        Assert.Equal(("dataSource", null, "sourceModels", "source", "text"), (settings["source"].Picks, settings["source"].Kinds, settings["model"].Picks, settings["model"].Of, settings["model"].Type));
+        Assert.Equal(("number", "1000", "boolean", "true"), (settings["batchSize"].Type, settings["batchSize"].Default!.ToJsonString(), settings["readAllRows"].Type, settings["readAllRows"].Default!.ToJsonString()));
+        Assert.Equal(("readAllRows", "false"), (settings["maxRows"].When!.Setting, Assert.Single(settings["maxRows"].When!.Values)));
+        Assert.Contains("Records", table.Outputs);
+
+        // Extract nodes are for pipelines only, and Execute step still runs them. Data Source gave way to Extract Table.
+        Assert.All(new[] { "Analyze", "DataSource", "ExternalApi", "ExternalDatabase", "ExtractTable" }, k => Assert.Equal(("Extract", "Pipeline", false), (types[k].Category, types[k].Usage, types[k].WorkerOnly)));
+        Assert.Equal(["DataSource", "Import"], types.Values.Where(t => t.ReplacedBy is not null).Select(t => t.Key).Order());
+        Assert.Equal("Extract Table", types["DataSource"].ReplacedBy);
+    }
 }

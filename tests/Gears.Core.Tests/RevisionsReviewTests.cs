@@ -42,8 +42,9 @@ public class RevisionsReviewTests
         string[] Of(string usage) => [.. NodeCatalogs.Standard.Where(t => t.Usage == usage).Select(t => t.Key).Order(StringComparer.Ordinal)];
 
         Assert.Equal(["FileArrivedTrigger", "FileChangedTrigger", "FileMissingTrigger", "RecordChangedTrigger", "Respond", "WebHookTrigger"], Of("Workflow"));
-        Assert.Equal(["Code", "FinishSearchRebuild", "IndexForSearch", "ReadFilesForSearch", "ReadRecordsForSearch", "SearchChangesTrigger", "TakeSearchChanges"], Of("Pipeline"));
-        Assert.All(NodeCatalogs.Standard, t => Assert.Equal(t.Usage == "Pipeline", t.WorkerOnly));
+        Assert.Equal(["Analyze", "Code", "DataSource", "ExternalApi", "ExternalDatabase", "ExtractTable", "FinishSearchRebuild", "IndexForSearch", "ReadFilesForSearch", "ReadRecordsForSearch", "SearchChangesTrigger", "TakeSearchChanges"], Of("Pipeline"));
+        // The Extract nodes are for pipelines only, and Execute step runs them: they don't need the Worker.
+        Assert.All(NodeCatalogs.Standard, t => Assert.Equal(t.Usage == "Pipeline" && t.Category != "Extract", t.WorkerOnly));
         // What starts pipelines too.
         Assert.All(new[] { "ManualTrigger", "ScheduleTrigger", "PageActionTrigger", "ExplorerActionTrigger" }, k => Assert.Contains(k, Of("Any")));
     }

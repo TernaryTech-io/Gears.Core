@@ -15,7 +15,7 @@ namespace Gears.Hosting;
 /// <c>Kind</c>: its "Add a next step" list (<see cref="NodeKind"/>); null from a Worker built before kinds.
 /// <c>Standard</c>: one of Gears' own (in Gears.Core), which needs no Worker build to be offered.
 /// <c>Package</c>: the node package it's from, in the palette.
-/// <c>WorkerOnly</c>: it runs only in the Worker (the Code node): not in workflows, nor with Execute step. <c>Usage</c> says it, and the reverse.
+/// <c>WorkerOnly</c>: it runs only in the Worker (the Code node): not in workflows, nor with Execute step. <c>Usage</c> says where it's of use: one for pipelines only that Execute step can run (an Extract node) isn't this.
 /// <c>Connector</c>: the key of the connector it's part of; null for none.
 /// <c>OnServer</c>: an installed connector's that the server runs, so workflows have it too.
 /// </remarks>

@@ -119,4 +119,38 @@ public sealed class ProfilingTests
         // A value the target doesn't have.
         Assert.Equal(1, Count(profile, "extra", ProfileKind.Misfit, "Not in ProfileOrder"));
     }
+
+    [Theory]
+    [InlineData("", "order", null)]
+    [InlineData("order", "Total", null)] // a path, as pipelines saved before expressions have it
+    [InlineData("order.customer", "Name", null)]
+    [InlineData("{{ order }}", "Total", null)]
+    [InlineData("{{ order.customer }}", "Name", null)]
+    [InlineData("{{ order.Total > 1 ? order.customer : order }}", "Name", null)]
+    [InlineData("gone", null, "The item has no values in gone to profile.")]
+    [InlineData("{{ gone }}", null, "The item has no value named gone, so there's nothing to profile. It has order, lines.")]
+    [InlineData("{{ order.Total }}", null, "From gives a single value, not an object with values to profile: {{ order.Total }}.")]
+    [InlineData("{{ lines }}", null, "From gives a list, and Analyze profiles one object an item: {{ lines }}.")]
+    [InlineData("{{ order. }}", null, "From doesn't read: ")]
+    public async Task Analyze_profiles_what_From_gives(string from, string? property, string? problem)
+    {
+        var pipeline = new PipelineDefinition { Name = "from", Nodes = [new NodeDefinition { Id = "analyze", Type = "Analyze", Settings = new JsonObject { ["from"] = from } }] };
+        var services = new ServiceCollection().AddSingleton(sp => new GearsModels(sp, [], [])).BuildServiceProvider();
+        var runtime = new PipelineRuntime(new InMemoryWorkStore(), NodeTypeRegistry.FromAssemblies(typeof(AnalyzeNode).Assembly), [pipeline], services);
+        var values = new JsonObject { ["order"] = new JsonObject { ["Total"] = 5, ["customer"] = new JsonObject { ["Name"] = "Ada" } }, ["lines"] = new JsonArray(1, 2) };
+        var run = await runtime.StartAsync("from", [new WorkSeed(WorkState.Of((JsonObject)values.DeepClone()))]);
+        var worker = runtime.Worker(new WorkerSettings());
+        while (await worker.RunOnceAsync() > 0) { }
+        var item = Assert.Single(await runtime.Store.GetRunItemsAsync(run.Id));
+        var profile = await runtime.Store.GetProfileAsync(run.Id, "analyze");
+        if (problem is null)
+        {
+            Assert.Equal(WorkStatus.Done, item.Status);
+            Assert.Contains(profile, p => p.Property == property);
+            return;
+        }
+        Assert.Equal(WorkStatus.Failed, item.Status);
+        Assert.StartsWith(problem, item.Message);
+        Assert.Empty(profile);
+    }
 }

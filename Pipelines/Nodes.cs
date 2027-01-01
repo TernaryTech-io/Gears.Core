@@ -42,9 +42,16 @@ public sealed class NodeTypeAttribute(string name) : Attribute
 
     /// <summary>
     /// Where it's of use: in pipelines, in workflows, or in both. The canvas offers it only there.
-    /// One for pipelines only runs in the Worker, so not with Execute step either.
+    /// One for pipelines only runs in the Worker, so not with Execute step either, unless
+    /// <see cref="ExecuteStep"/> says so.
     /// </summary>
     public NodeUsage Usage { get; set; } = NodeUsage.Any;
+
+    /// <summary>
+    /// For one for pipelines only: Execute step runs it all the same, as the server can (an Extract
+    /// node, kept out of workflows for the work it does rather than for what it needs).
+    /// </summary>
+    public bool ExecuteStep { get; set; }
 
     /// <summary>
     /// It's kept so saved flows still run, and isn't offered any more: what it's replaced by, as the
@@ -72,7 +79,7 @@ public enum NodeUsage
 {
     /// <summary>In pipelines and workflows.</summary>
     Any,
-    /// <summary>In pipelines only: it needs the Worker (the Code node, whose C# is built into it).</summary>
+    /// <summary>In pipelines only: it needs the Worker (the Code node, whose C# is built into it), or does a run's bulk work (the Extract nodes).</summary>
     Pipeline,
     /// <summary>In workflows only: a trigger the server fires only for them (a web hook, a file, a record), or an answer to the call that started one.</summary>
     Workflow
@@ -125,11 +132,11 @@ public enum SettingPicks
     Property,
     /// <summary>An External Data Source, by name.</summary>
     DataSource,
-    /// <summary>A file in the environment's File Storage, by name.</summary>
+    /// <summary>A file in the environment's File Storage, by name. With <see cref="PicksAttribute.Of"/>, one of the data source that setting names: it shows only when that's read from a file.</summary>
     File,
     /// <summary>An expression, in the pages' <c>{{ }}</c> language, worked out per item.</summary>
     Expression,
-    /// <summary>Some of the models of the data source another setting names (<see cref="PicksAttribute.Of"/>): a list of names.</summary>
+    /// <summary>Models of the data source another setting names (<see cref="PicksAttribute.Of"/>): some of them for a list of names, one for text.</summary>
     SourceModels,
     /// <summary>A filter (the Query Builder's) for each model another setting picks (<see cref="PicksAttribute.Of"/>), by model.</summary>
     Filters,
@@ -188,7 +195,7 @@ public sealed class PicksAttribute(SettingPicks picks) : Attribute
     /// <summary>What the setting picks.</summary>
     public SettingPicks Picks { get; } = picks;
 
-    /// <summary>For <see cref="SettingPicks.Property"/> or <see cref="SettingPicks.SourceModels"/>: the setting (its C# name) naming the model, shape or data source.</summary>
+    /// <summary>For <see cref="SettingPicks.Property"/>, <see cref="SettingPicks.SourceModels"/> or <see cref="SettingPicks.File"/>: the setting (its C# name) naming the model, shape or data source.</summary>
     public string? Of { get; set; }
 
     /// <summary>For <see cref="SettingPicks.DataSource"/>: the kinds it takes, comma separated (<c>Csv,Xlsx</c>); any when unset. For <see cref="SettingPicks.AnyModel"/>: <c>Model</c>, <c>External</c>, <c>FileType</c> and <c>Shape</c>; all when unset. For <see cref="SettingPicks.Credential"/>: the credential shapes' keys (narrowed to the engine's when <see cref="Of"/> names a <see cref="SettingPicks.SearchEngine"/> setting).</summary>
@@ -367,8 +374,11 @@ public sealed record NodeTypeDescriptor(
     /// <summary>Where it's of use (<see cref="NodeTypeAttribute.Usage"/>).</summary>
     public NodeUsage Usage { get; init; }
 
-    /// <summary>It runs only in the Worker: it's for pipelines only.</summary>
-    public bool WorkerOnly => Usage == NodeUsage.Pipeline;
+    /// <summary>For one for pipelines only: Execute step runs it (<see cref="NodeTypeAttribute.ExecuteStep"/>).</summary>
+    public bool ExecuteStep { get; init; }
+
+    /// <summary>It runs only in the Worker: it's for pipelines only, and Execute step can't run it.</summary>
+    public bool WorkerOnly => Usage == NodeUsage.Pipeline && !ExecuteStep;
 
     /// <summary>The key of the connector it's part of (<see cref="Connectors.GearsConnectorAttribute"/> on its assembly); null for none.</summary>
     public string? Connector { get; init; }
@@ -447,6 +457,7 @@ public sealed class NodeTypeRegistry
             attribute.ChangesShape, outputs, type, settingsType, FieldsOf(settingsType), gather, outputsFrom, attribute.Kind)
         {
             Usage = attribute.Usage,
+            ExecuteStep = attribute.ExecuteStep,
             ReplacedBy = attribute.ReplacedBy,
             Connector = type.Assembly.GetCustomAttribute<Connectors.GearsConnectorAttribute>()?.Key,
             Sends = attribute.Sends is { } sends

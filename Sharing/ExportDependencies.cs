@@ -261,7 +261,8 @@ public static class ExportDependencies
                             yield return ModelNamed(whole, Text(each));
                         break;
                     case "sourceModels":
-                        foreach (var each in value as JsonArray ?? [])
+                        // A list, or one (Extract Table's Model).
+                        foreach (var each in value is JsonArray tables ? [.. tables] : new[] { value })
                             yield return ModelNamed(whole, Text(each));
                         break;
                     case "dataSource":

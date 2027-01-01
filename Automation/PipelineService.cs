@@ -84,6 +84,10 @@ public sealed class WorkflowService(ProjectWorkspace workspace, BuildQueue queue
             .Where(n => NodeHost.Standard.Find(n.Type) is { WorkerOnly: true })
             .Select(n => new PipelineIssue(IssueSeverity.Error, $"nodes[{n.Id}]",
                 $"{NodeHost.Standard.Find(n.Type)!.Name} runs only in pipelines, in the Worker: in a workflow, use Script.") { Code = "node-type" }),
+            // Saved before they were for pipelines only: it still runs, and says where it belongs.
+            .. pipeline.Nodes.Where(n => NodeHost.Standard.Find(n.Type) is { Usage: NodeUsage.Pipeline, WorkerOnly: false })
+            .Select(n => new PipelineIssue(IssueSeverity.Warning, $"nodes[{n.Id}]",
+                $"{NodeHost.Standard.Find(n.Type)!.Name} is for pipelines only, as it can read a lot at once. This step still runs; move it to a pipeline, and start that with Add to pipeline.") { Code = "node-type" }),
             .. pipeline.Nodes.SelectMany(n => HookProblems(n).Select(p => new PipelineIssue(IssueSeverity.Warning, $"nodes[{n.Id}].settings.{p.Setting}", p.Problem) { Code = "setting" }))]);
 
     private static IReadOnlyList<(string Setting, string Problem)> HookProblems(NodeDefinition node)
