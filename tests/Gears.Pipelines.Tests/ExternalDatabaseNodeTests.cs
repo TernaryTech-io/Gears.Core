@@ -185,4 +185,103 @@ public sealed class ExternalDatabaseNodeTests : IAsyncLifetime
         Assert.Equal(1, counts.Where(c => c.NodeId == "read" && c.Status == WorkStatus.Failed).Sum(c => c.Count));
         Assert.Empty(_kept.States);
     }
+
+    private async Task<IReadOnlyList<WorkItem>> ReadTableAsync(GearsDefinitions definitions, IServiceCollection services, JsonObject settings)
+    {
+        var pipeline = new PipelineDefinition
+        {
+            Name = $"table-{Guid.NewGuid():N}"[..16],
+            Nodes = [new NodeDefinition { Id = "read", Type = "ExtractTable", Settings = settings }, new NodeDefinition { Id = "keep", Type = "KeepStates" }],
+            Connections = [new NodeConnection { From = "read", Output = "Records", To = "keep" }]
+        };
+        Assert.Empty(PipelineChecks.Check(pipeline, Types));
+        // No File Storage: a database's or an API's tables are read without it.
+        var runtime = new PipelineRuntime(new InMemoryWorkStore(), Types, [pipeline], services.AddSingleton(definitions).AddSingleton(_kept).BuildServiceProvider());
+        var run = await runtime.StartAsync(pipeline.Name, [new WorkSeed(WorkState.Of([]), null)]);
+        var worker = runtime.Worker(new WorkerSettings { BatchSize = 500 });
+        while (await worker.RunOnceAsync() > 0) { }
+        return await runtime.Store.GetRunItemsAsync(run.Id);
+    }
+
+    [Theory]
+    [InlineData(700, null, 2500)] // four pages, the last a part of one
+    [InlineData(500, null, 2500)] // exactly five
+    [InlineData(700, 1000, 1000)] // stops inside the second page
+    [InlineData(1000, 10, 10)]
+    public async Task Extract_Table_reads_a_databases_table_in_batches_and_up_to_Max_rows(int batch, int? most, int rows)
+    {
+        var settings = new JsonObject { ["source"] = "Shop Database", ["model"] = nameof(TestCustomer), ["batchSize"] = batch };
+        if (most is not null)
+            (settings["readAllRows"], settings["maxRows"]) = (false, most);
+        var services = new ServiceCollection().AddSingleton(_services.GetRequiredService<GearsModels>());
+        await ReadTableAsync(Definitions(null), services, settings);
+        var states = _kept.States.ToList();
+        Assert.Equal((rows, rows), (states.Count, states.Select(s => (string?)s.Values["Name"]).Distinct().Count()));
+        Assert.All(states, s => Assert.Equal(nameof(TestCustomer), s.Source!.Type));
+    }
+
+    [Fact]
+    public async Task Extract_Table_filters_in_the_database_and_Max_rows_counts_what_matches()
+    {
+        static JsonObject Settings(string field, string value, int? most = null)
+        {
+            var settings = new JsonObject { ["source"] = "Shop Database", ["model"] = nameof(TestCustomer), ["batchSize"] = 100, ["filter"] = Filtered(field, "GreaterThanOrEqual", value)["filters"]![nameof(TestCustomer)]!.DeepClone() };
+            if (most is not null)
+                (settings["readAllRows"], settings["maxRows"]) = (false, most);
+            return settings;
+        }
+        IServiceCollection Services() => new ServiceCollection().AddSingleton(_services.GetRequiredService<GearsModels>());
+
+        // Balances 90 to 99, 25 of each; the value is worked out on the item.
+        foreach (var (most, rows) in new (int?, int)[] { (null, 250), (120, 120) })
+        {
+            _kept.States.Clear();
+            await ReadTableAsync(Definitions(null), Services(), Settings("Balance", "{{ 45 * 2 }}", most));
+            Assert.Equal(rows, _kept.States.Count);
+            Assert.All(_kept.States, s => Assert.True((decimal)s.Values["Balance"]! >= 90));
+        }
+
+        _kept.States.Clear();
+        var item = Assert.Single(await ReadTableAsync(Definitions(null), Services(), Settings("Nowhere", "1")));
+        Assert.StartsWith("The filter doesn't fit TestCustomer: ", item.Message);
+        Assert.Empty(_kept.States);
+    }
+
+    [Fact]
+    public async Task Extract_Table_stores_a_databases_rows_in_its_project_copy_first()
+    {
+        var services = new ServiceCollection().AddSingleton(_services.GetRequiredService<GearsModels>());
+        await ReadTableAsync(Definitions(nameof(TestCustomerRecord)), services,
+            new JsonObject { ["source"] = "Shop Database", ["batchSize"] = 4, ["readAllRows"] = false, ["maxRows"] = 10 });
+        var models = _services.GetRequiredService<GearsModels>();
+        Assert.Equal(10, models.Query(models.Get(nameof(TestCustomerRecord))).Count());
+        Assert.Equal(10, _kept.States.Count(s => s.Source!.Type == nameof(TestCustomerRecord)));
+    }
+
+    [Fact]
+    public async Task Extract_Table_reads_an_APIs_table()
+    {
+        var sheets = new Gears.Core.Tests.MemorySheets { Sheets = { ["Leads"] = [["Full Name", "Budget"], ["Ann", 10m], ["Bob", 250m], ["Cy", 30m]] } };
+        var services = new ServiceCollection().AddLogging().AddSingleton<Gears.Data.Tables.ITableClientFactory>(sheets);
+        Gears.Data.Tables.ApiDataSourceExtensions.UseApiDataSource<ITestSheets>(services, new DatabaseSettings { ConnectionString = "{\"$database\":\"sheets\"}" });
+        services.AddSingleton(sp => new GearsModels(sp, [typeof(ITestSheets)], []));
+        var definitions = new GearsDefinitions
+        {
+            DataSources = [new DataSourceOptions("Lead Sheets", null, DataSourceKind.Database, null, null, null, Models:
+                [new RecordModel { Name = nameof(TestLead), Properties = [new PropertyModel { Name = "FullName" }, new PropertyModel { Name = "Budget", Type = PropertyType.Decimal }] }],
+                Database: new DatabaseConnection { Provider = DataSourceProvider.Api, Connector = "sheets", Secret = "LeadSheets.Connection" })]
+        };
+        await ReadTableAsync(definitions, services, new JsonObject { ["source"] = "Lead Sheets", ["model"] = nameof(TestLead), ["batchSize"] = 2 });
+        Assert.Equal(["Ann", "Bob", "Cy"], _kept.States.Select(s => (string?)s.Values["FullName"]).Order());
+    }
+
+    [Fact]
+    public async Task Extract_Table_says_when_its_database_isnt_connected()
+    {
+        // The model is in the build; nothing registered its connection.
+        var services = new ServiceCollection().AddSingleton(sp => new GearsModels(sp, [typeof(ITestShop)], []));
+        var items = await ReadTableAsync(Definitions(null), services, new JsonObject { ["source"] = "Shop Database", ["model"] = nameof(TestCustomer) });
+        var item = Assert.Single(items);
+        Assert.Equal("Shop Database isn't connected in this environment: its Vault secret Shop.ConnectionString has no connection string.", item.Message);
+    }
 }

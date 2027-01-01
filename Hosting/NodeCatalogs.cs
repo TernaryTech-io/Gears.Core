@@ -15,7 +15,7 @@ namespace Gears.Hosting;
 /// <c>Kind</c>: its "Add a next step" list (<see cref="NodeKind"/>); null from a Worker built before kinds.
 /// <c>Standard</c>: one of Gears' own (in Gears.Core), which needs no Worker build to be offered.
 /// <c>Package</c>: the node package it's from, in the palette.
-/// <c>WorkerOnly</c>: it runs only in the Worker (the Code node): not in workflows, nor with Execute step. <c>Usage</c> says it, and the reverse.
+/// <c>WorkerOnly</c>: it runs only in the Worker (the Code node): not in workflows, nor with Execute step. <c>Usage</c> says where it's of use: one for pipelines only that Execute step can run (an Extract node) isn't this.
 /// <c>Connector</c>: the key of the connector it's part of; null for none.
 /// <c>OnServer</c>: an installed connector's that the server runs, so workflows have it too.
 /// </remarks>
@@ -35,12 +35,16 @@ public sealed record NodeTypeInfo(string Key, string Name, string? Category, str
     /// <summary>For a trigger: an example of the item it sends (<see cref="NodeTypeAttribute.Sends"/>); null when it doesn't say, or from a Worker built before it.</summary>
     public System.Text.Json.Nodes.JsonObject? Sends { get; init; }
 
+    /// <summary>What replaced it (<see cref="NodeTypeAttribute.ReplacedBy"/>): saved flows still run it, and it isn't offered; null for one in use.</summary>
+    public string? ReplacedBy { get; init; }
+
     /// <summary>What the catalog says of a node type found in code.</summary>
     public static NodeTypeInfo From(NodeTypeDescriptor t, bool standard = false)
         => new(t.Key, t.Name, t.Category, t.Description, t.Gather.ToString(), t.ChangesShape, t.Outputs, t.Settings,
             t.Type.Assembly.GetName().Name, t.OutputsFrom, t.Kind.ToString(), standard, WorkerOnly: t.WorkerOnly, Connector: t.Connector)
         {
             Usage = t.Usage.ToString(),
+            ReplacedBy = t.ReplacedBy,
             Sends = (System.Text.Json.Nodes.JsonObject?)t.Sends?.DeepClone()
         };
 }

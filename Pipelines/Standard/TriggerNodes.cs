@@ -373,7 +373,7 @@ public sealed class RespondNode(WorkflowReply? reply = null, IGearsStorages? sto
         bool set;
         try
         {
-            var names = NamesOf(context.State, missing);
+            var names = Correction.NamesOf(context.State, missing);
             if (Settings.Kind == RespondWith.Redirect)
             {
                 if (!RedirectCodes.Contains(Settings.RedirectCode))
@@ -412,7 +412,7 @@ public sealed class RespondNode(WorkflowReply? reply = null, IGearsStorages? sto
             return Failure($"The {(Settings.Kind == RespondWith.Redirect ? "address" : Settings.Kind == RespondWith.File ? "file name" : "body")} doesn't read: {e.Message}");
         }
         if (missing.Count > 0)
-            notes.Add(Missing(missing, context.State));
+            notes.Add(Correction.Missing(missing, [.. context.State.Values.Select(v => v.Key)], "it's empty in the answer"));
         return !set ? Success("The call was answered already, by a Respond node before this one.")
             : Success(notes.Count == 0 ? null : string.Join(" ", notes));
     }
@@ -470,25 +470,6 @@ public sealed class RespondNode(WorkflowReply? reply = null, IGearsStorages? sto
                 : here.PathAndQuery + here.Fragment;
         return Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" ? uri.AbsoluteUri : null;
     }
-
-    /// <summary>The item's values by name, for expressions; <paramref name="missing"/> gets the names read that the item doesn't have.</summary>
-    private static Func<string, object?> NamesOf(WorkState state, List<string> missing)
-    {
-        var names = Correction.NamesOf(state);
-        return name =>
-        {
-            var found = names(name);
-            if (found is null && name is not ("fields" or "shape") && ExpressionDates.Named(name) is null && !missing.Contains(name)
-                && !state.Values.Any(v => string.Equals(v.Key, name, StringComparison.OrdinalIgnoreCase)))
-                missing.Add(name);
-            return found;
-        };
-    }
-
-    /// <summary>Says which names the answer reads that the item doesn't have, and what it has.</summary>
-    private static string Missing(List<string> names, WorkState state)
-        => $"The item has no value named {string.Join(" or ", names)}, so it's empty in the answer. "
-           + (state.Values.Count == 0 ? "It has no values." : $"It has {string.Join(", ", state.Values.Take(6).Select(v => v.Key))}{(state.Values.Count > 6 ? "…" : "")}.");
 }
 
 /// <summary>The File arrived, File changed and File missing triggers' settings: which files they're for.</summary>

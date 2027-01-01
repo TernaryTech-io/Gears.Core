@@ -133,4 +133,14 @@ public class ExportDependenciesTests
     [Fact]
     public void A_piece_without_models_has_no_model()
         => Assert.Null(ExportDependencies.Piece(Project(), [new ItemRef("page", "Other")], "Other", _ => null, NodeHost.Standard).Model);
+
+    [Fact]
+    public void An_Extract_Tables_one_model_and_its_data_source_are_dependencies()
+    {
+        var project = Project();
+        project.Files[".gears/pipelines/load.json"] = JsonNode.Parse("""
+            { "name": "load", "nodes": [ { "id": "r", "type": "ExtractTable", "settings": { "source": "Books", "model": "Ledger" } } ], "connections": [] }
+            """);
+        Assert.Equal(["dataSource:Books", "model:Ledger"], Names(ExportDependencies.Of(project, [new ItemRef("pipeline", "load")], NodeHost.Standard)));
+    }
 }

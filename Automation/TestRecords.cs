@@ -12,7 +12,10 @@ namespace Gears.Automation;
 /// empty. The same seed makes the same records. Values are written as a record's JSON is: by the
 /// C# property names, with its <c>Id</c> (a shape and a data source's row have none).
 /// </summary>
-public sealed class TestRecords(ModelDocument document, int seed = 1)
+/// <param name="document">The project's models.</param>
+/// <param name="seed">What the records are made from.</param>
+/// <param name="sourceKeys">Whether a data source's row has its table's key columns, as one that was read does; a new row's are left out otherwise.</param>
+public sealed class TestRecords(ModelDocument document, int seed = 1, bool sourceKeys = false)
 {
     /// <summary>The most records one ask makes.</summary>
     public const int MaxCount = 50;
@@ -54,7 +57,7 @@ public sealed class TestRecords(ModelDocument document, int seed = 1)
             record["Id"] = Id(random);
         var keys = ModelMapper.ForeignKeysOf(document, model).ToDictionary(k => k.Name, k => k, StringComparer.Ordinal);
         var person = PersonModels.Any(p => model.Name.Contains(p, StringComparison.OrdinalIgnoreCase));
-        foreach (var property in model.Properties.Where(p => p.Key is null && p.Name != "Id"))
+        foreach (var property in model.Properties.Where(p => (p.Key is null || sourceKeys && model.Source is not null) && p.Name != "Id"))
         {
             if (keys.TryGetValue(property.Name, out var key))
             {
@@ -76,11 +79,19 @@ public sealed class TestRecords(ModelDocument document, int seed = 1)
         return record;
     }
 
-    private static string Id(Random random)
+    private static string Guid(Random random)
     {
         Span<byte> bytes = stackalloc byte[16];
         random.NextBytes(bytes);
-        return new Guid(bytes).ToString("N");
+        return new System.Guid(bytes).ToString();
+    }
+
+    private static string Id(Random random)
+    {
+        // As a record's key is written: 12 bytes, in hex.
+        Span<byte> bytes = stackalloc byte[Gears.Data.Key.Length];
+        random.NextBytes(bytes);
+        return Convert.ToHexStringLower(bytes);
     }
 
     private static JsonNode? Value(PropertyModel property, int number, Random random, bool person) => property.Type switch
@@ -94,7 +105,7 @@ public sealed class TestRecords(ModelDocument document, int seed = 1)
         PropertyType.DateTime => JsonValue.Create(When(property, random).ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture)),
         PropertyType.Date => JsonValue.Create(DateOnly.FromDateTime(When(property, random)).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
         PropertyType.Time => JsonValue.Create(new TimeOnly(8 + random.Next(10), random.Next(4) * 15).ToString("HH:mm:ss", CultureInfo.InvariantCulture)),
-        PropertyType.Guid => JsonValue.Create(Guid.Parse(Id(random)).ToString()),
+        PropertyType.Guid => JsonValue.Create(Guid(random)),
         _ => null
     };
 

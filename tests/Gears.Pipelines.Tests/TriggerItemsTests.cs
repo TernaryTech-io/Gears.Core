@@ -47,7 +47,7 @@ public sealed class TriggerItemsTests
         Assert.Equal(5, expenses.Count);
         Assert.All(expenses, e =>
         {
-            Assert.Equal(32, e["Id"]!.GetValue<string>().Length);
+            Assert.True(Gears.Data.Key.TryParse(e["Id"]!.GetValue<string>(), out _));
             Assert.InRange(e["Title"]!.GetValue<string>().Length, 1, 12);
             Assert.InRange(e["Amount"]!.GetValue<decimal>(), 10m, 20m);
             Assert.Matches(@"^[a-z]+\.[a-z]+@example\.com$", e["SubmitterEmail"]!.GetValue<string>());

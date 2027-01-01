@@ -11,7 +11,8 @@ public sealed class AnalyzeSettings
     [Display(Name = "Target", Description = "The shape or model the values must end up fitting. Each property's values that won't fit it are counted: too long, the wrong type, missing where required. Empty profiles the values only.")]
     public string? Target { get; set; }
 
-    [Display(Name = "From", Description = "The value holding the values to profile, such as body for a web hook's; empty for the item's own values.")]
+    [Picks(SettingPicks.Template)]
+    [Display(Name = "From", Description = "What to profile: an expression giving an object, such as {{ record }} or {{ order.customer }}. Empty for the item's own values.")]
     public string? From { get; set; }
 }
 
@@ -21,7 +22,7 @@ public sealed class AnalyzeSettings
 /// and, with a target, the values that won't fit it (decision 39). The workers add the counts to
 /// the run's profile; the item goes on unchanged.
 /// </summary>
-[NodeType("Analyze", Key = "Analyze", Category = "Extract", Kind = NodeKind.Core,
+[NodeType("Analyze", Key = "Analyze", Category = "Extract", Kind = NodeKind.Core, Usage = NodeUsage.Pipeline, ExecuteStep = true,
     Description = "Profiles the values that pass, per property, and counts those that won't fit the target.")]
 public sealed class AnalyzeNode(GearsModels models) : Node<AnalyzeSettings>
 {
@@ -34,13 +35,9 @@ public sealed class AnalyzeNode(GearsModels models) : Node<AnalyzeSettings>
                 return Task.FromResult(Failure($"There's no shape or model {Settings.Target} in this build."));
             target = model.ProfileTarget();
         }
-        JsonObject values;
-        if (string.IsNullOrWhiteSpace(Settings.From))
-            values = context.State.Values;
-        else if (ValuePaths.Get(context.State.Values, Settings.From) is JsonObject found)
-            values = found;
-        else
-            return Task.FromResult(Failure($"The item has no values in {Settings.From.Trim()} to profile."));
+        var (values, problem) = ItemInputs.From(context.State, Settings.From, "profile");
+        if (values is null)
+            return Task.FromResult(Failure(problem!));
 
         foreach (var (property, kind, key) in ValueProfiler.Profile(values, target, ProfileLimits.For(context.RunId, context.NodeId)))
             context.AddToProfile(property, kind, key);

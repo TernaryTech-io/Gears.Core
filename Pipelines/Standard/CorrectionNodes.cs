@@ -154,6 +154,25 @@ internal static class Correction
             ["shape"] = state.Shape
         });
 
+    /// <summary><see cref="NamesOf(WorkState)"/>, and <paramref name="missing"/> gets the names read that the item doesn't have.</summary>
+    public static Func<string, object?> NamesOf(WorkState state, List<string> missing)
+    {
+        var names = NamesOf(state);
+        return name =>
+        {
+            var found = names(name);
+            if (found is null && name is not ("fields" or "shape") && ExpressionDates.Named(name) is null && !missing.Contains(name)
+                && !state.Values.Any(v => string.Equals(v.Key, name, StringComparison.OrdinalIgnoreCase)))
+                missing.Add(name);
+            return found;
+        };
+    }
+
+    /// <summary>Says which names expressions read that the item doesn't have, what comes of it, and what it has.</summary>
+    public static string Missing(IReadOnlyList<string> names, IReadOnlyCollection<string> has, string so)
+        => $"The item has no value named {string.Join(" or ", names)}, so {so}. "
+           + (has.Count == 0 ? "It has no values." : $"It has {string.Join(", ", has.Take(6))}{(has.Count > 6 ? "…" : "")}.");
+
     public static string? Text(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : node?.ToJsonString();
 
     public static string Describe(Type type)

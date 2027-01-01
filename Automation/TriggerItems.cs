@@ -86,7 +86,7 @@ public static class TriggerItems
         => (ExplorerActionSettings)NodeTypeRegistry.ReadSettings(NodeHost.Standard.Find("ExplorerActionTrigger")!, settings);
 
     /// <summary>A file as <see cref="FileItems.Write"/> writes it, and for a file type, its fields (the record without its key, which is the file's id).</summary>
-    private static JsonObject FileItem(int number, RecordModel? type, JsonObject? record)
+    internal static JsonObject FileItem(int number, RecordModel? type, JsonObject? record)
     {
         var id = record?["Id"]?.GetValue<string>() ?? $"{number:x32}";
         var name = $"{type?.Name ?? "Document"} {number}.pdf";

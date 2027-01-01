@@ -198,6 +198,9 @@ public class AiAppToolsTests
 
         Assert.Contains("- Email: ", AiReference.Topic("nodes"));
         Assert.DoesNotContain("- Code: ", AiReference.Topic("nodes"));
+        // For pipelines only, though Execute step runs it.
+        Assert.DoesNotContain("- ExtractTable: ", AiReference.Topic("nodes"));
+        Assert.Contains("only in pipelines", AiReference.Topic("node ExtractTable"));
         var email = AiReference.Topic("node Email");
         Assert.Contains("- to (", email);
         Assert.Contains("- subject (", email);

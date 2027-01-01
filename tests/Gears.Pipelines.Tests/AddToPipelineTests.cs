@@ -18,12 +18,12 @@ public sealed class AddToPipelineTests
     private sealed class Holder { public PipelineRuntime? Runtime { get; set; } }
 
     /// <summary>"orders" adds each item's <c>body</c> to "shipping", which keeps what it gets.</summary>
-    private static (PipelineRuntime Runtime, KeptStates Kept) Build(bool dryRun = false, bool reachable = true)
+    private static (PipelineRuntime Runtime, KeptStates Kept) Build(bool dryRun = false, bool reachable = true, string from = "body")
     {
         PipelineDefinition orders = new()
         {
             Name = "orders",
-            Nodes = [new NodeDefinition { Id = "add", Type = "AddToPipeline", Settings = new JsonObject { ["pipeline"] = "shipping", ["from"] = "body" } },
+            Nodes = [new NodeDefinition { Id = "add", Type = "AddToPipeline", Settings = new JsonObject { ["pipeline"] = "shipping", ["from"] = from } },
                 new NodeDefinition { Id = "after", Type = "KeepStates", Settings = new JsonObject { ["model"] = "orders" } }],
             Connections = [new NodeConnection { From = "add", Output = "Success", To = "after" }]
         };
@@ -107,5 +107,31 @@ public sealed class AddToPipelineTests
         Assert.Equal("The item has no values in body to add.", await AddedAsync(runtime, new WorkSeed(WorkState.Of(new JsonObject { ["number"] = "N-1" }))));
         var (unreachable, _) = Build(reachable: false);
         Assert.Equal("Pipelines can't be reached from here.", await AddedAsync(unreachable, Order("N-1")));
+    }
+
+    [Theory]
+    [InlineData("", "body", null)] // the item's own values
+    [InlineData("body.customer", "name", null)] // a path, as flows saved before expressions have it
+    [InlineData("{{ body }}", "number", null)]
+    [InlineData("{{ body.customer }}", "name", null)]
+    [InlineData("{{ gone }}", null, "The item has no value named gone, so there's nothing to add. It has body.")]
+    [InlineData("{{ body.number }}", null, "From gives a single value, not an object with values to add: {{ body.number }}.")]
+    [InlineData("{{ body.lines }}", null, "From gives a list, and it takes one object to add: {{ body.lines }}.")]
+    [InlineData("{{ body. }}", null, "From doesn't read: ")]
+    public async Task From_takes_an_expression_giving_what_to_add(string from, string? value, string? problem)
+    {
+        var (runtime, kept) = Build(from: from);
+        var body = new JsonObject { ["number"] = "N-1", ["customer"] = new JsonObject { ["name"] = "Ada" }, ["lines"] = new JsonArray(1, 2) };
+        var message = await AddedAsync(runtime, new WorkSeed(WorkState.Of(new JsonObject { ["body"] = body })));
+        var shipped = kept.States.Where(s => s.Model == "shipping").ToList();
+        if (problem is null)
+        {
+            Assert.Contains(value!, Assert.Single(shipped).Values.Select(v => v.Key));
+            // The item itself goes on whole.
+            Assert.NotNull(kept.States.Single(s => s.Model == "orders").Values["body"]!["customer"]);
+            return;
+        }
+        Assert.Empty(shipped);
+        Assert.StartsWith(problem, message);
     }
 }
