@@ -549,7 +549,7 @@ public static class AiReference
         get
         {
             var text = new StringBuilder("The nodes, by category (type: what it does). Look one up with describe \"node <type>\" for its settings and outputs.\n");
-            foreach (var group in NodeCatalogs.Standard.Where(n => !n.WorkerOnly).GroupBy(n => n.Category ?? "Other"))
+            foreach (var group in NodeCatalogs.Standard.Where(n => !n.WorkerOnly && n.ReplacedBy is null).GroupBy(n => n.Category ?? "Other"))
             {
                 text.Append(group.Key).Append(":\n");
                 foreach (var node in group)
@@ -568,6 +568,8 @@ public static class AiReference
         if (node.Description is { Length: > 0 } description)
             text.Append(": ").Append(description);
         text.Append('\n');
+        if (node.ReplacedBy is { } instead)
+            text.Append("It's replaced by ").Append(instead).Append(": use those in new flows.\n");
         if (node.WorkerOnly)
             text.Append("It runs only in pipelines, not in workflows.\n");
         else if (node.Usage == nameof(Pipelines.NodeUsage.Workflow))

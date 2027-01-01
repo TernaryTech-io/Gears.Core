@@ -46,6 +46,12 @@ public sealed class NodeTypeAttribute(string name) : Attribute
     /// </summary>
     public NodeUsage Usage { get; set; } = NodeUsage.Any;
 
+    /// <summary>
+    /// It's kept so saved flows still run, and isn't offered any more: what it's replaced by, as the
+    /// node's window says it ("Create Record, Update Record and Upsert Record"); null for one in use.
+    /// </summary>
+    public string? ReplacedBy { get; set; }
+
     /// <summary>It runs only in the Worker: <see cref="Usage"/> says so now.</summary>
     [Obsolete("Use Usage = NodeUsage.Pipeline.")]
     public bool WorkerOnly
@@ -164,7 +170,12 @@ public enum SettingPicks
     /// <summary>A file type: a model marked as one, by name (Trigger-Models-Plan step 2).</summary>
     FileType,
     /// <summary>A kind of search engine a connector connects (<c>OpenSearch</c>, <c>Elasticsearch</c>): Search-Plan SR6.</summary>
-    SearchEngine
+    SearchEngine,
+    /// <summary>
+    /// What fills each property of the record another setting names (<see cref="PicksAttribute.Of"/>), from text or
+    /// <c>{{ }}</c>: the Create Record node's list, a name and a value each, laid out by the model's properties.
+    /// </summary>
+    Fields
 }
 
 /// <summary>
@@ -180,7 +191,7 @@ public sealed class PicksAttribute(SettingPicks picks) : Attribute
     /// <summary>For <see cref="SettingPicks.Property"/> or <see cref="SettingPicks.SourceModels"/>: the setting (its C# name) naming the model, shape or data source.</summary>
     public string? Of { get; set; }
 
-    /// <summary>For <see cref="SettingPicks.DataSource"/>: the kinds it takes, comma separated (<c>Csv,Xlsx</c>); any when unset. For <see cref="SettingPicks.Credential"/>: the credential shapes' keys (narrowed to the engine's when <see cref="Of"/> names a <see cref="SettingPicks.SearchEngine"/> setting).</summary>
+    /// <summary>For <see cref="SettingPicks.DataSource"/>: the kinds it takes, comma separated (<c>Csv,Xlsx</c>); any when unset. For <see cref="SettingPicks.AnyModel"/>: <c>Model</c>, <c>External</c>, <c>FileType</c> and <c>Shape</c>; all when unset. For <see cref="SettingPicks.Credential"/>: the credential shapes' keys (narrowed to the engine's when <see cref="Of"/> names a <see cref="SettingPicks.SearchEngine"/> setting).</summary>
     public string? Kinds { get; set; }
 
     /// <summary>For <see cref="SettingPicks.Option"/>: the key of the options source (<see cref="Connectors.IConnectorOptions.Key"/>).</summary>
@@ -362,6 +373,9 @@ public sealed record NodeTypeDescriptor(
     /// <summary>The key of the connector it's part of (<see cref="Connectors.GearsConnectorAttribute"/> on its assembly); null for none.</summary>
     public string? Connector { get; init; }
 
+    /// <summary>What replaced it (<see cref="NodeTypeAttribute.ReplacedBy"/>): it runs, and isn't offered; null for one in use.</summary>
+    public string? ReplacedBy { get; init; }
+
     /// <summary>For a trigger: an example of the item it sends (<see cref="NodeTypeAttribute.Sends"/>); null when it doesn't say.</summary>
     public JsonObject? Sends { get; init; }
 
@@ -433,6 +447,7 @@ public sealed class NodeTypeRegistry
             attribute.ChangesShape, outputs, type, settingsType, FieldsOf(settingsType), gather, outputsFrom, attribute.Kind)
         {
             Usage = attribute.Usage,
+            ReplacedBy = attribute.ReplacedBy,
             Connector = type.Assembly.GetCustomAttribute<Connectors.GearsConnectorAttribute>()?.Key,
             Sends = attribute.Sends is { } sends
                 ? JsonNode.Parse(sends) as JsonObject ?? throw new ArgumentException($"{type.Name}'s Sends must be a JSON object.", nameof(type))
@@ -460,6 +475,8 @@ public sealed class NodeTypeRegistry
         // A setting kept only so saved flows still read ([Browsable(false)]) isn't offered.
         return [.. settingsType.GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(p => p.CanWrite && p.GetCustomAttribute<System.ComponentModel.BrowsableAttribute>() is not { Browsable: false })
+            // As they're declared, unless they say ([Display(Order = …)]): a base class's come after its own otherwise.
+            .OrderBy(p => p.GetCustomAttribute<DisplayAttribute>()?.GetOrder() ?? 0)
             .Select(p =>
             {
                 var display = p.GetCustomAttribute<DisplayAttribute>();

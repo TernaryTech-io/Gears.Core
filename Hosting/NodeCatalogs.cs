@@ -35,12 +35,16 @@ public sealed record NodeTypeInfo(string Key, string Name, string? Category, str
     /// <summary>For a trigger: an example of the item it sends (<see cref="NodeTypeAttribute.Sends"/>); null when it doesn't say, or from a Worker built before it.</summary>
     public System.Text.Json.Nodes.JsonObject? Sends { get; init; }
 
+    /// <summary>What replaced it (<see cref="NodeTypeAttribute.ReplacedBy"/>): saved flows still run it, and it isn't offered; null for one in use.</summary>
+    public string? ReplacedBy { get; init; }
+
     /// <summary>What the catalog says of a node type found in code.</summary>
     public static NodeTypeInfo From(NodeTypeDescriptor t, bool standard = false)
         => new(t.Key, t.Name, t.Category, t.Description, t.Gather.ToString(), t.ChangesShape, t.Outputs, t.Settings,
             t.Type.Assembly.GetName().Name, t.OutputsFrom, t.Kind.ToString(), standard, WorkerOnly: t.WorkerOnly, Connector: t.Connector)
         {
             Usage = t.Usage.ToString(),
+            ReplacedBy = t.ReplacedBy,
             Sends = (System.Text.Json.Nodes.JsonObject?)t.Sends?.DeepClone()
         };
 }

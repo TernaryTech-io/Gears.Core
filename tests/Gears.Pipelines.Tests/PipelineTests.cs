@@ -76,10 +76,10 @@ public class DefinitionTests
         var standard = Gears.Hosting.NodeCatalogs.Standard;
         Assert.All(standard, t => Assert.True(t.Standard));
         Assert.Equal(
-            [("AddToPipeline", "Core"), ("Analyze", "Core"), ("Branch", "Flow"), ("Code", "Core"), ("Conversion", "Transform"), ("CopyFile", "Core"), ("DataSource", "Core"), ("DeleteFile", "Core"), ("Email", "App"), ("ExplorerActionTrigger", "Trigger"), ("ExternalApi", "App"), ("ExternalDatabase", "App"),
+            [("AddToPipeline", "Core"), ("Analyze", "Core"), ("Branch", "Flow"), ("Code", "Core"), ("Conversion", "Transform"), ("CopyFile", "Core"), ("CreateRecord", "Core"), ("DataSource", "Core"), ("DeleteFile", "Core"), ("Email", "App"), ("ExplorerActionTrigger", "Trigger"), ("ExternalApi", "App"), ("ExternalDatabase", "App"),
                 ("FileArrivedTrigger", "Trigger"), ("FileChangedTrigger", "Trigger"), ("FileMissingTrigger", "Trigger"), ("FileSearch", "Core"), ("FinishSearchRebuild", "Core"), ("Gate", "HumanReview"), ("Gather", "Flow"), ("GetFile", "Core"), ("HttpRequest", "App"), ("Import", "Core"), ("IndexForSearch", "Core"), ("LinkToRecord", "Core"), ("ListFiles", "Core"), ("ManualTrigger", "Trigger"), ("Map", "Transform"), ("MatchFiles", "Core"), ("MoveFile", "Core"), ("Notify", "App"), ("PageActionTrigger", "Trigger"), ("ReadFilesForSearch", "Core"), ("ReadProperties", "Core"), ("ReadRecordsForSearch", "Core"),
                 ("RecordChangedTrigger", "Trigger"), ("RecordFiles", "Core"), ("RenameFile", "Core"), ("Respond", "Core"), ("Rule", "Flow"), ("ScanStorage", "Core"), ("ScheduleTrigger", "Trigger"), ("Script", "Core"), ("SearchChangesTrigger", "Trigger"), ("SetFileType", "Core"), ("SetMetadata", "Core"), ("SetTags", "Core"), ("SetValues", "Transform"),
-                ("TakeSearchChanges", "Core"), ("UnlinkFile", "Core"), ("Unzip", "Core"), ("Validate", "HumanReview"), ("VerifyFile", "Core"), ("WebHookTrigger", "Trigger"), ("Zip", "Core")],
+                ("TakeSearchChanges", "Core"), ("UnlinkFile", "Core"), ("Unzip", "Core"), ("UpdateRecord", "Core"), ("UpsertRecord", "Core"), ("Validate", "HumanReview"), ("VerifyFile", "Core"), ("WebHookTrigger", "Trigger"), ("Zip", "Core")],
             standard.Select(t => (t.Key, t.Kind)));
     }
 
