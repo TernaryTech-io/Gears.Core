@@ -221,6 +221,33 @@ public sealed class ExternalDatabaseNodeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Extract_Table_filters_in_the_database_and_Max_rows_counts_what_matches()
+    {
+        static JsonObject Settings(string field, string value, int? most = null)
+        {
+            var settings = new JsonObject { ["source"] = "Shop Database", ["model"] = nameof(TestCustomer), ["batchSize"] = 100, ["filter"] = Filtered(field, "GreaterThanOrEqual", value)["filters"]![nameof(TestCustomer)]!.DeepClone() };
+            if (most is not null)
+                (settings["readAllRows"], settings["maxRows"]) = (false, most);
+            return settings;
+        }
+        IServiceCollection Services() => new ServiceCollection().AddSingleton(_services.GetRequiredService<GearsModels>());
+
+        // Balances 90 to 99, 25 of each; the value is worked out on the item.
+        foreach (var (most, rows) in new (int?, int)[] { (null, 250), (120, 120) })
+        {
+            _kept.States.Clear();
+            await ReadTableAsync(Definitions(null), Services(), Settings("Balance", "{{ 45 * 2 }}", most));
+            Assert.Equal(rows, _kept.States.Count);
+            Assert.All(_kept.States, s => Assert.True((decimal)s.Values["Balance"]! >= 90));
+        }
+
+        _kept.States.Clear();
+        var item = Assert.Single(await ReadTableAsync(Definitions(null), Services(), Settings("Nowhere", "1")));
+        Assert.StartsWith("The filter doesn't fit TestCustomer: ", item.Message);
+        Assert.Empty(_kept.States);
+    }
+
+    [Fact]
     public async Task Extract_Table_stores_a_databases_rows_in_its_project_copy_first()
     {
         var services = new ServiceCollection().AddSingleton(_services.GetRequiredService<GearsModels>());

@@ -130,7 +130,7 @@ public sealed class ProfilingTests
     [InlineData("gone", null, "The item has no values in gone to profile.")]
     [InlineData("{{ gone }}", null, "The item has no value named gone, so there's nothing to profile. It has order, lines.")]
     [InlineData("{{ order.Total }}", null, "From gives a single value, not an object with values to profile: {{ order.Total }}.")]
-    [InlineData("{{ lines }}", null, "From gives a list, and Analyze profiles one object an item: {{ lines }}.")]
+    [InlineData("{{ lines }}", null, "From gives a list, and it takes one object to profile: {{ lines }}.")]
     [InlineData("{{ order. }}", null, "From doesn't read: ")]
     public async Task Analyze_profiles_what_From_gives(string from, string? property, string? problem)
     {

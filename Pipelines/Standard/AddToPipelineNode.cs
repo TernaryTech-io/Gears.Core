@@ -14,7 +14,8 @@ public sealed class AddToPipelineSettings
     [Display(Name = "Start at", Description = "The node it starts at; the pipeline's first node when empty.")]
     public string? Node { get; set; }
 
-    [Display(Name = "From", Description = "The value holding what to add, such as body for a web hook's; empty for the item's own values.")]
+    [Picks(SettingPicks.Template)]
+    [Display(Name = "From", Description = "What to add: an expression giving an object, such as {{ body }} for a web hook's or {{ order.customer }}. Empty for the item's own values.")]
     public string? From { get; set; }
 
     [Display(Name = "Into", Description = "The value that says where it was added: the pipeline and its run.")]
@@ -38,13 +39,10 @@ public sealed class AddToPipelineNode(IGearsPipelines? pipelines = null, NodeRun
         if (pipelines is null)
             return Failure("Pipelines can't be reached from here.");
 
-        JsonObject values;
-        if (string.IsNullOrWhiteSpace(Settings.From))
-            values = (JsonObject)context.State.Values.DeepClone();
-        else if (ValuePaths.Get(context.State.Values, Settings.From.Trim()) is JsonObject found)
-            values = (JsonObject)found.DeepClone();
-        else
-            return Failure($"The item has no values in {Settings.From.Trim()} to add.");
+        var (found, problem) = ItemInputs.From(context.State, Settings.From, "add");
+        if (found is null)
+            return Failure(problem!);
+        var values = (JsonObject)found.DeepClone();
 
         var into = string.IsNullOrWhiteSpace(Settings.Into) ? "added" : Settings.Into.Trim();
         if (options?.DryRun == true)

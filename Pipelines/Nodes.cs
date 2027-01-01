@@ -140,6 +140,8 @@ public enum SettingPicks
     SourceModels,
     /// <summary>A filter (the Query Builder's) for each model another setting picks (<see cref="PicksAttribute.Of"/>), by model.</summary>
     Filters,
+    /// <summary>A filter (the Query Builder's) for the one model another setting picks (<see cref="PicksAttribute.Of"/>), its values text or <c>{{ }}</c> on the item.</summary>
+    Filter,
     /// <summary>Any model: the Project Database's, a data source's, or a shape.</summary>
     AnyModel,
     /// <summary>Converters per property of the model another setting names (<see cref="PicksAttribute.Of"/>): the Conversion node's grid.</summary>

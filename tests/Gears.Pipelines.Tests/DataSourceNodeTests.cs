@@ -249,6 +249,78 @@ public sealed class DataSourceNodeTests : IAsyncLifetime
         }
     }
 
+    /// <summary>One condition a line: a field, an operator, and its value or values.</summary>
+    private static JsonObject Filter(string logic, params (string Field, string Operator, string[] Values)[] conditions) => new()
+    {
+        ["kind"] = "group", ["logic"] = logic,
+        ["children"] = new JsonArray([.. conditions.Select(c => (JsonNode)(c.Operator is "In" or "Between"
+            ? new JsonObject { ["kind"] = "condition", ["field"] = c.Field, ["operator"] = c.Operator, ["values"] = new JsonArray([.. c.Values.Select(v => (JsonNode)v)]) }
+            : new JsonObject { ["kind"] = "condition", ["field"] = c.Field, ["operator"] = c.Operator, ["value"] = c.Values.FirstOrDefault() }))])
+    };
+
+    private async Task<(List<string?> Names, WorkItem Item)> FilteredAsync(JsonObject filter, JsonObject? start = null, int? most = null)
+    {
+        _kept.States.Clear();
+        var settings = new JsonObject { ["source"] = "Customer List", ["model"] = "CustomerRow", ["batchSize"] = 2, ["filter"] = filter };
+        if (most is not null)
+            (settings["readAllRows"], settings["maxRows"]) = (false, most);
+        var pipeline = TableOf(settings);
+        Assert.Empty(PipelineChecks.Check(pipeline, Types));
+        var runtime = new PipelineRuntime(new InMemoryWorkStore(), Types, [pipeline], _services);
+        var run = await runtime.StartAsync(pipeline.Name, [new WorkSeed(WorkState.Of(start ?? []), null)]);
+        var worker = runtime.Worker(new WorkerSettings { BatchSize = 100 });
+        while (await worker.RunOnceAsync() > 0) { }
+        return ([.. Kept("row").Select(v => (string?)v["Name"]).Order()], (await runtime.Store.GetRunItemsAsync(run.Id)).Single(i => i.NodeId == "read"));
+    }
+
+    [Fact]
+    public async Task Extract_Table_filters_a_files_rows_by_their_converted_values()
+    {
+        // A2's balance doesn't read, so a filter on it can't judge the row.
+        var old = DateTime.Today.AddDays(-90).ToString("yyyy-MM-dd");
+        var recent = DateTime.Today.AddDays(-5).ToString("yyyy-MM-dd");
+        _files.Add("customers.csv", Encoding.UTF8.GetBytes($"Name;Account;Balance;Since\nA1;1;1,5;{old}\nA2;2;lots;{old}\nA3;3;3;{recent}\nA4;4;40;{recent}\nA5;5;5;\n"), "Customer List");
+
+        // The decimal the Converter gives is compared, not the file's text; A2 goes on, to be reviewed.
+        Assert.Equal(["A2", "A3", "A4", "A5"], (await FilteredAsync(Filter("And", ("Balance", "GreaterThan", ["2.5"])))).Names);
+        Assert.StartsWith("NeedsReview", (string?)_kept.States.Single(s => (string?)s.Values["Name"] == "A2").Fields!["Balance"]);
+        // A filter on another property judges it as any other.
+        Assert.Equal(["A4"], (await FilteredAsync(Filter("And", ("AccountNumber", "Equals", ["4"])))).Names);
+        Assert.Equal(["A1", "A5"], (await FilteredAsync(Filter("Or", ("AccountNumber", "Equals", ["1"]), ("Name", "EndsWith", ["5"])))).Names);
+        Assert.Equal(["A5"], (await FilteredAsync(Filter("And", ("Since", "IsEmpty", [])))).Names);
+        // Max rows counts the ones that match, past the batches that have none.
+        Assert.Equal(["A3", "A4"], (await FilteredAsync(Filter("And", ("Name", "In", ["A3", "A4", "A5"])), most: 2)).Names);
+        // No conditions: every row.
+        Assert.Equal(5, (await FilteredAsync(Filter("And"))).Names.Count);
+
+        // Values worked out on the item, and dates.
+        Assert.Equal(["A3", "A4"], (await FilteredAsync(Filter("And", ("Since", "GreaterThan", ["{{ addDays(today, -30) }}"])))).Names);
+        Assert.Equal(["A4"], (await FilteredAsync(Filter("And", ("AccountNumber", "Equals", ["{{ order.account }}"])), new JsonObject { ["order"] = new JsonObject { ["account"] = "4" } })).Names);
+        Assert.Equal(["A1", "A3"], (await FilteredAsync(Filter("And", ("Name", "In", ["{{ names }}"])), new JsonObject { ["names"] = new JsonArray("A1", "A3") })).Names);
+        Assert.Equal(["A2", "A3", "A5"], (await FilteredAsync(Filter("And", ("Balance", "Between", ["{{ low }}", "5"])), new JsonObject { ["low"] = 2.5 })).Names);
+    }
+
+    [Theory]
+    [InlineData("AccountNumber", "", "The filter on AccountNumber has nothing to compare with, so nothing was read. Give it a value, or remove it.")]
+    [InlineData("AccountNumber", "{{ blank }}", "The filter on AccountNumber has nothing to compare with, so nothing was read. Give it a value, or remove it.")]
+    [InlineData("AccountNumber", "{{ gone }}", "The item has no value named gone, so the filter on AccountNumber has nothing to compare with. It has blank, names.")]
+    [InlineData("AccountNumber", "{{ names }}", "The filter on AccountNumber is given a list: compare it with is any of.")]
+    [InlineData("AccountNumber", "{{ names. }}", "The filter on AccountNumber doesn't read: ")]
+    [InlineData("Balance", "lots", "The filter doesn't fit CustomerRow: ")]
+    [InlineData("Nowhere", "x", "The filter doesn't fit CustomerRow: ")]
+    public async Task Extract_Table_reads_nothing_when_its_filter_cant_be_used(string field, string value, string problem)
+    {
+        _files.Add("customers.csv", Encoding.UTF8.GetBytes("Name;Account;Balance;Since\nA1;1;1,5;\n"), "Customer List");
+        var (names, item) = await FilteredAsync(Filter("And", (field, "Equals", [value])), new JsonObject { ["blank"] = " ", ["names"] = new JsonArray("A1", "A3") });
+        Assert.Empty(names);
+        Assert.Equal(WorkStatus.Failed, item.Status);
+        Assert.StartsWith(problem, item.Message);
+
+        // A file without rows says so too, rather than once it has some.
+        _files.Add("customers.csv", Encoding.UTF8.GetBytes("Name;Account;Balance;Since\n"), "Customer List");
+        Assert.StartsWith(problem, (await FilteredAsync(Filter("And", (field, "Equals", [value])), new JsonObject { ["blank"] = " ", ["names"] = new JsonArray("A1", "A3") })).Item.Message);
+    }
+
     [Fact]
     public async Task Extract_Table_reads_one_sheet_of_a_workbook()
     {
@@ -293,9 +365,10 @@ public sealed class DataSourceNodeTests : IAsyncLifetime
     {
         var types = Gears.Hosting.NodeCatalogs.Standard.ToDictionary(t => t.Key);
         var table = types["ExtractTable"];
-        Assert.Equal(["source", "model", "file", "batchSize", "readAllRows", "maxRows"], table.Settings.Select(s => s.Name));
+        Assert.Equal(["source", "model", "file", "filter", "batchSize", "readAllRows", "maxRows"], table.Settings.Select(s => s.Name));
         var settings = table.Settings.ToDictionary(s => s.Name);
         Assert.Equal(("dataSource", null, "sourceModels", "source", "text"), (settings["source"].Picks, settings["source"].Kinds, settings["model"].Picks, settings["model"].Of, settings["model"].Type));
+        Assert.Equal(("filter", "model"), (settings["filter"].Picks, settings["filter"].Of));
         Assert.Equal(("number", "1000", "boolean", "true"), (settings["batchSize"].Type, settings["batchSize"].Default!.ToJsonString(), settings["readAllRows"].Type, settings["readAllRows"].Default!.ToJsonString()));
         Assert.Equal(("readAllRows", "false"), (settings["maxRows"].When!.Setting, Assert.Single(settings["maxRows"].When!.Values)));
         Assert.Contains("Records", table.Outputs);

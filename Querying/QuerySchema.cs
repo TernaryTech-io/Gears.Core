@@ -126,6 +126,10 @@ public static class QuerySchema
                 .Select(p => new QueryField(p.Name, p.StoredName ?? p.Name, IsObjectId(p) ? QueryFieldType.Key : FieldType(p.Type), p.Nullable))],
             model.Schema);
 
+    /// <summary>A file's model (a CSV file's, a workbook's sheet's) as a query source: a field per property, any of them empty.</summary>
+    public static QuerySource ForFile(RecordModel model)
+        => new(model.Name, model.Name, [.. model.Properties.Where(p => p.Name.Length > 0).Select(p => new QueryField(p.Name, p.Name, FieldType(p.Type)))]);
+
     /// <summary>Whether a document database's property is an ObjectId held as text (<c>[DbColumn(TypeName = "objectId")]</c>).</summary>
     public static bool IsObjectId(PropertyModel property)
         => property.Type == PropertyType.String && string.Equals(property.StoreType, ExternalDataSources.ObjectIdStoreType, StringComparison.OrdinalIgnoreCase);

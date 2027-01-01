@@ -6,6 +6,7 @@ using Gears.Data;
 using Gears.Data.Query;
 using Gears.Modeling;
 using Gears.Pipelines.Data;
+using Gears.Querying;
 
 namespace Gears.Pipelines.Standard;
 
@@ -24,6 +25,10 @@ public sealed class ExtractTableSettings
     [Display(Name = "File", Description = "A file in the environment's File Storage, by name. Without one, the data source's own file there; a run can name one too (its start value file).")]
     public string? File { get; set; }
 
+    [Picks(SettingPicks.Filter, Of = nameof(Model))]
+    [Display(Name = "Filter", Description = "Which rows to read; every one otherwise. A value can be {{ }} on the item, such as {{ addDays(today, -30) }}.")]
+    public FilterGroup? Filter { get; set; }
+
     [Range(1, ExtractTableNode.MaxBatch)]
     [Display(Name = "Batch size", Description = "How many rows are read and stored at a time, up to 10,000.")]
     public int BatchSize { get; set; } = 1000;
@@ -32,7 +37,7 @@ public sealed class ExtractTableSettings
     public bool ReadAllRows { get; set; } = true;
 
     [Range(1, int.MaxValue), ShownWhen(nameof(ReadAllRows), false)]
-    [Display(Name = "Max rows", Description = "The most rows to read, from the first.")]
+    [Display(Name = "Max rows", Description = "The most rows to read, from the first. With a filter, the rows that match it.")]
     public int MaxRows { get; set; } = 1000;
 }
 
@@ -43,7 +48,8 @@ public sealed class ExtractTableSettings
 /// out of Records, and the item that started it out of Success with what was read (<c>read</c>).
 /// A model added to the Project Database has its rows stored there first, as the source records
 /// the items point to. A file's row with values that couldn't be read isn't stored: its item
-/// carries them as they were, each needing review.
+/// carries them as they were, each needing review, and one a filter can't judge for it goes on too
+/// rather than being dropped unseen.
 /// </summary>
 [NodeType("Extract Table", Key = "ExtractTable", Category = "Extract", Kind = NodeKind.Core, Usage = NodeUsage.Pipeline, ExecuteStep = true,
     Description = "Reads one table of an External Data Source (a CSV file, a workbook, a database or an API): a work item per row, out of Records.")]
@@ -71,10 +77,22 @@ public sealed class ExtractTableNode(GearsDefinitions definitions, GearsModels m
         if (!Settings.ReadAllRows && Settings.MaxRows < 1)
             return Task.FromResult(Failure($"Max rows is {Settings.MaxRows}: it must be at least 1. Turn on Read all rows to read them all."));
 
-        var reader = new TableReader(definitions, models, RecordsOutput, Settings.BatchSize, Settings.ReadAllRows ? null : Settings.MaxRows);
-        var (read, problem) = source.Kind is DataSourceKind.Csv or DataSourceKind.Xlsx
-            ? files is null ? (null, "There's no File Storage here to read a file from.") : reader.File(context, files, source, model, Settings.File)
-            : reader.Table(context, source, model, null);
+        var (filter, problem) = ItemInputs.Filter(context.State, Settings.Filter);
+        if (problem is not null)
+            return Task.FromResult(Failure(problem));
+
+        var reader = new TableReader(definitions, models, RecordsOutput, Settings.BatchSize, Settings.ReadAllRows ? null : Settings.MaxRows, filter);
+        JsonObject? read;
+        try
+        {
+            (read, problem) = source.Kind is DataSourceKind.Csv or DataSourceKind.Xlsx
+                ? files is null ? (null, "There's no File Storage here to read a file from.") : reader.File(context, files, source, model, Settings.File)
+                : reader.Table(context, source, model);
+        }
+        catch (QueryException e)
+        {
+            return Task.FromResult(Failure($"The filter doesn't fit {model.Name}: {e.Message}"));
+        }
         if (problem is not null)
             return Task.FromResult(Failure(problem));
         context.State.Set("read", read);
@@ -87,8 +105,10 @@ public sealed class ExtractTableNode(GearsDefinitions definitions, GearsModels m
 /// <param name="models">Its models.</param>
 /// <param name="output">The output the rows leave by; each one's model's name when null.</param>
 /// <param name="batchSize">How many are stored at a time.</param>
-/// <param name="maxRows">The most to read of a model; every row when null.</param>
-internal sealed class TableReader(GearsDefinitions definitions, GearsModels models, string? output = null, int batchSize = SourceRecords.SaveEvery, int? maxRows = null)
+/// <param name="maxRows">The most to read of a model, of those the filter matches; every row when null.</param>
+/// <param name="filter">Which of a model's rows to read; every one when null.</param>
+internal sealed class TableReader(GearsDefinitions definitions, GearsModels models, string? output = null, int batchSize = SourceRecords.SaveEvery, int? maxRows = null,
+    FilterGroup? filter = null)
 {
     /// <summary>Reads one model's rows of a CSV file or a workbook: what was read, or why it couldn't be.</summary>
     public (JsonObject? Read, string? Problem) File(NodeContext context, IGearsFiles files, DataSourceOptions source, RecordModel model, string? named)
@@ -156,7 +176,7 @@ internal sealed class TableReader(GearsDefinitions definitions, GearsModels mode
         var to = output ?? model.Name;
         int count = 0, stored = 0, problems = 0;
         List<ReadRecord> batch = [];
-        foreach (var row in Limited(rows(properties)))
+        foreach (var row in Limited(Matching(model, properties, rows(properties))))
         {
             count++;
             var values = Values(properties, row);
@@ -181,7 +201,8 @@ internal sealed class TableReader(GearsDefinitions definitions, GearsModels mode
     }
 
     /// <summary>Reads one model's records through its data source's connection, a page at a time: what was read, or why it couldn't be.</summary>
-    public (JsonObject? Read, string? Problem) Table(NodeContext context, DataSourceOptions source, RecordModel model, FilterGroup? filter)
+    /// <exception cref="QueryException">The filter doesn't fit the model.</exception>
+    public (JsonObject? Read, string? Problem) Table(NodeContext context, DataSourceOptions source, RecordModel model)
     {
         if (Connected(source, model, out var type) is { } problem)
             return (null, problem);
@@ -227,6 +248,36 @@ internal sealed class TableReader(GearsDefinitions definitions, GearsModels mode
         }
         stored += SourceRecords.Send(context, models, to, copy, batch);
         return (count, stored);
+    }
+
+    /// <summary>
+    /// A file's rows that the filter matches, a batch at a time. A row whose value for a filtered
+    /// property couldn't be read is kept: whether it matches isn't known, and it needs review anyway.
+    /// </summary>
+    /// <exception cref="QueryException">The filter doesn't fit the model.</exception>
+    private IEnumerable<SourceRow> Matching(RecordModel model, IReadOnlyList<SourceProperty> properties, IEnumerable<SourceRow> rows)
+    {
+        if (filter is null)
+            return rows;
+        // Each row's place in its batch is a field too, so a match says which row it is.
+        const string place = "$row";
+        var schema = QuerySchema.ForFile(model);
+        var numbered = schema with { Fields = [.. schema.Fields, new QueryField(place, place, QueryFieldType.Integer, false)] };
+        var columns = properties.Select((p, i) => (p.Name, i)).ToDictionary(p => p.Name, p => p.i, StringComparer.OrdinalIgnoreCase);
+        var used = Fields(filter).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var query = new QueryModel { Source = model.Name, Columns = [place], Filter = filter };
+        // Checked before a row is read, so a file without rows says what's wrong too.
+        MemoryQuery.Run(query, numbered, []);
+        return rows.Chunk(batchSize).SelectMany(batch =>
+        {
+            var matches = MemoryQuery.Run(query, numbered,
+                batch.Select((row, at) => (Func<string, object?>)(name => name == place ? at : columns.TryGetValue(name, out var column) ? row.Values[column] : null)))
+                .Rows.Select(r => (int)r[0]!).ToHashSet();
+            return batch.Where((row, at) => matches.Contains(at) || row.Problems.Any(p => used.Contains(p.Property)));
+        });
+
+        static IEnumerable<string> Fields(FilterGroup group)
+            => group.Children.SelectMany(c => c switch { FilterCondition condition => [condition.Field], FilterGroup inner => Fields(inner), _ => Enumerable.Empty<string>() });
     }
 
     private IEnumerable<T> Limited<T>(IEnumerable<T> rows) => maxRows is { } most ? rows.Take(most) : rows;

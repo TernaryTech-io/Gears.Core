@@ -1,6 +1,5 @@
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Nodes;
-using Gears.Expressions;
 using Gears.Pipelines.Data;
 
 namespace Gears.Pipelines.Standard;
@@ -36,40 +35,12 @@ public sealed class AnalyzeNode(GearsModels models) : Node<AnalyzeSettings>
                 return Task.FromResult(Failure($"There's no shape or model {Settings.Target} in this build."));
             target = model.ProfileTarget();
         }
-        var (values, problem) = From(context.State);
+        var (values, problem) = ItemInputs.From(context.State, Settings.From, "profile");
         if (values is null)
             return Task.FromResult(Failure(problem!));
 
         foreach (var (property, kind, key) in ValueProfiler.Profile(values, target, ProfileLimits.For(context.RunId, context.NodeId)))
             context.AddToProfile(property, kind, key);
         return Task.FromResult(Success());
-    }
-
-    /// <summary>The values to profile: the item's own, what an expression gives, or what's at a path (<c>order.customer</c>, as pipelines saved before expressions have it).</summary>
-    private (JsonObject? Values, string? Problem) From(WorkState state)
-    {
-        if (string.IsNullOrWhiteSpace(Settings.From))
-            return (state.Values, null);
-        var from = Settings.From.Trim();
-        if (!Expressions.Expressions.Has(from))
-            return ValuePaths.Get(state.Values, from) is JsonObject at ? (at, null) : (null, $"The item has no values in {from} to profile.");
-        List<string> missing = [];
-        JsonNode? found;
-        try
-        {
-            found = ValuePaths.Evaluate(from, Correction.NamesOf(state, missing));
-        }
-        catch (ExpressionException e)
-        {
-            return (null, $"From doesn't read: {e.Message}");
-        }
-        return found switch
-        {
-            JsonObject values => (values, null),
-            null when missing.Count > 0 => (null, Correction.Missing(missing, [.. state.Values.Select(v => v.Key)], "there's nothing to profile")),
-            null => (null, $"From gives nothing to profile: {from} is empty."),
-            JsonArray => (null, $"From gives a list, and Analyze profiles one object an item: {from}."),
-            _ => (null, $"From gives a single value, not an object with values to profile: {from}.")
-        };
     }
 }
